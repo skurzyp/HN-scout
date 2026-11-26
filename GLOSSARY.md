@@ -28,6 +28,16 @@ _Avoid_: Pre-filter, triage, first pass
 The second matching stage: a careful read of one Story's full text and comments next to the most relevant project, deciding whether a real, specific link exists.
 _Avoid_: Analysis, scoring, evaluation
 
+### Models
+
+**Provider**:
+The service HN Scout sends its model calls to: Anthropic directly, Vercel AI Gateway, or an OpenAI-compatible endpoint.
+_Avoid_: Vendor, backend, LLM host
+
+**Model slot**:
+One kind of work that calls a model and gets its own Provider and model: the Cheap filter, the Deep match, building the Profile, and the agent that talks with the Owner.
+_Avoid_: Stage, step
+
 ### What the Owner receives
 
 **Digest**:
