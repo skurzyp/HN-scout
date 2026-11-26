@@ -1,0 +1,27 @@
+{
+  "name": "prototype-whole-system",
+  "private": true,
+  "type": "module",
+  "description": "PROTOTYPE, throwaway. Whole-system spike for HN Scout with a fake model (no API key). Not production code.",
+  "scripts": {
+    "sim": "bun sim.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "eve:build": "eve build"
+  },
+  "dependencies": {
+    "@ai-sdk/openai": "4.0.125",
+    "@ai-sdk/openai-compatible": "3.0.96",
+    "@mozilla/readability": "0.6.0",
+    "ai": "7.0.183",
+    "eve": "1.5.0",
+    "linkedom": "0.18",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "5.9"
+  },
+  "engines": {
+    "node": "26.x"
+  }
+}
