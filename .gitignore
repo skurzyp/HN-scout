@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+
+# Env & secrets
+.env
+.env.*
+!.env.example
+
+# Build output
+dist/
+.vercel/
+*.tsbuildinfo
+coverage/
+
+# Git worktrees created inside the repo
+.worktrees/
+.claude/worktrees/
+
+# Local Claude settings
+.claude/settings.local.json
+
+# OS / editor
+.DS_Store
+*.log
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
