@@ -1,0 +1,22 @@
+{
+  "name": "prototype-matching-funnel",
+  "private": true,
+  "type": "module",
+  "description": "PROTOTYPE, throwaway. Answers wayfinder ticket #6. Not production code.",
+  "scripts": {
+    "fetch": "bun 1-fetch.ts",
+    "label": "bun 2-label.ts",
+    "filter": "bun 3-filter.ts",
+    "deep": "bun 4-deep.ts",
+    "analyze": "bun 5-analyze.ts"
+  },
+  "dependencies": {
+    "@mozilla/readability": "^0.6.0",
+    "linkedom": "^0.18.0",
+    "openai": "^7.65.0",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5"
+  }
+}
