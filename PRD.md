@@ -1,0 +1,344 @@
+# HN Scout — Product Requirements
+
+Nov 26, 2026 · Status: Draft (revised after validation against primary sources, see [docs/research/prd-validation.md](docs/research/prd-validation.md))
+
+## Overview
+
+HN Scout is a personal agent that reads Hacker News every day and sends you only the 3–5 stories that matter to your own projects, each with a concrete suggestion: an improvement, a weekend project to try, or a short lesson.
+
+**The problem:** Hacker News publishes hundreds of stories a day. The ones relevant to what you are building get lost, and even when you find one, connecting it to your code is extra work you rarely do.
+
+**The product:** HN Scout builds a profile from your GitHub repos and your stated interests. Each day it filters HN down to stories that match, reads them alongside the relevant repo, and messages you a short digest on Telegram. Your reactions teach it what to send next time.
+
+**Built with:** Vercel's eve agent framework (TypeScript, v1.x, version pinned), a swappable LLM provider layer (Claude models via the Anthropic API by default), and free APIs (Hacker News, Algolia, GitHub, Telegram).
+
+## Goals and non-goals
+
+The PoC proves one thing: a daily digest built from your real GitHub repos is useful enough that you read it most days.
+
+**Goals (PoC)**
+
+- Deliver one Telegram digest per day with 3–5 items.
+- Ground every item in a specific repo, file or dependency of yours.
+- Cover three output types: improvement, playground project, TLDR lesson.
+- Run unattended on free hosting for under $10 a month in model costs.
+- Keep the LLM provider interchangeable: the pipeline talks to a provider interface, and config selects which provider and models to use.
+
+**Goals (v1)**
+
+- Learn from 👍 / 👎 feedback so picks improve week over week.
+- Send urgent alerts for security issues or breaking changes in dependencies you use.
+- Draft GitHub issues from an improvement, created only after your approval.
+- Add more LLM provider strategies (Vercel AI Gateway, Nebius, LLM routers, direct OpenAI) behind the same interface.
+
+**Non-goals**
+
+- Multi-user product, sign-up flow or billing. This is a single-user tool.
+- Sources beyond Hacker News (Reddit, newsletters, arXiv) until v1 is stable.
+- Scraping LinkedIn or X. Their content enters as text you paste once.
+- Real-time monitoring. Daily is the default cadence.
+- Writing or changing code in your repos automatically.
+
+## Target user and user stories
+
+The user is a single developer (you) with several active side projects on GitHub, who reads HN irregularly and wants its signal without the time cost.
+
+| # | As the user, I want to… | So that… | Release |
+| --- | --- | --- | --- |
+| 1 | connect my GitHub handle and list my interests once | the bot knows my stack and goals without manual upkeep | PoC |
+| 2 | get one short digest on Telegram each morning | I read HN's best bits for me in under 3 minutes | PoC |
+| 3 | see why each item was picked and which repo it relates to | I trust the pick and can act on it | PoC |
+| 4 | get a concrete improvement tied to a file or dependency | I can fix or upgrade something the same day | PoC |
+| 5 | get a small project idea using a new technology | I learn by building, not just reading | PoC |
+| 6 | read a 5-line explanation of a concept with the source link | I understand it quickly and can go deeper | PoC |
+| 7 | choose which LLM provider and models each stage uses, by config | I can trade cost, quality and hosting without code changes | PoC (interface + Anthropic), v1 (more providers) |
+| 8 | react with 👍 / 👎 / more like this | future digests fit me better | v1 |
+| 9 | be alerted right away about a vulnerability in a dependency I use | I patch before it bites | v1 |
+| 10 | approve turning an improvement into a GitHub issue | good ideas land in my backlog with one tap | v1 |
+| 11 | view and edit the profile the bot inferred | wrong guesses about me get fixed | v1 |
+
+## Functional requirements
+
+Seven components make up the product; all but feedback learning (6) ship in the PoC.
+
+### 1. Profile builder
+
+- **Input:** GitHub handle, an interests form (topics to follow, topics to skip, things to learn), and pasted LinkedIn "About" and X bio text.
+- Reads each repo through the GitHub REST API: README, languages, dependency files (`package.json`, `requirements.txt`, `go.mod`, etc.), last 30 commit messages.
+- Uses a fine-grained read-only token (Contents: read, Metadata: read). The token is required in practice: without one GitHub allows 60 requests an hour, and about 10 repos use that up. The same token also gives access to private repos if you choose to include them.
+- Produces a structured profile: per project a summary, stack, key dependencies with versions, and current focus inferred from recent commits.
+- Refreshes weekly, or on demand via a Telegram command.
+- The profile is stored as JSON and readable by you.
+
+### 2. HN scout
+
+- Runs once a day. Fetches stories posted since the last successful run (at least 24 h, at most ~30 h) via the Algolia HN search API (`search_by_date`, `tags=story`, `numericFilters` on `created_at_i` and `points`).
+- `tags=story` already includes Show HN and Ask HN, so one query covers top stories, Show HN and Ask HN.
+- Points threshold defaults to 50 (configurable). That yields about 55 stories a day (a 7-day sample in Nov 2026 ranged from 37 to 68).
+- Skips stories already evaluated in earlier runs (dedupe by HN id), so overlapping windows are harmless.
+- Top comments come from the official HN API: the first 10 ids in a story's `kids` list, which are in ranked display order, fetched one request each. Algolia's items endpoint returns the whole tree in one request, but not in ranked order. It is the fallback.
+
+### 3. Two-stage matching
+
+1. **Cheap filter:** the filter model scores every story title + URL against the profile in one batched call and keeps the top N, where N is the daily deep-match cap. This is a plain model call inside a tool, not a full agent turn.
+2. **Deep match:** the deep-match model reads the full article and top 10 HN comments for each survivor, together with the most relevant repo's profile entry, and decides whether there is a real, specific link.
+    - **Hard daily cap** on deep matches (default 5, configurable). This is a requirement, not a tuning knob: with Sonnet 5.5 the $10 goal breaks at about 6.7 deep matches a day.
+    - Each deep match runs as its own step (a deep-matcher subagent call), so no single step approaches Vercel Hobby's 300 s function limit.
+    - Items without a specific link are dropped.
+    - Survivors are ranked; the top 3–5 go into the digest. Because items get dropped, a cap of 5 can yield fewer than 3 items on some days.
+
+### 4. Output types
+
+Each item in the digest is exactly one of these, chosen by the deep-match step:
+
+| Type | Contains | Hard rule |
+| --- | --- | --- |
+| Improvement | what to change, in which repo and file or dependency, and why | must name a repo + file or dependency |
+| Playground project | a weekend-sized idea using the new technology, tied to your interests | must say what you would learn |
+| TLDR lesson | the concept in at most 5 lines | must link the article and the HN thread |
+| Urgent alert (v1) | vulnerability or breaking change, affected repo, suggested fix | only for a dependency you actually use; sent immediately |
+
+### 5. Delivery
+
+- An eve schedule (`agent/schedules/daily-digest.ts`) sends the digest once a day at a fixed hour in your IANA time zone. On Vercel it runs as a Vercel Schedule (beta). On Hobby the run starts within a 15-minute window after the scheduled time. Failed runs are not retried; `/run` is the manual fallback.
+- Format: a header line, then per item its type, title, a 2–4 line body, "why you" line, article link and HN link.
+- Sent with `parse_mode: HTML`. eve's channel sends plain text by default, so the digest uses its own `sendMessage` body. Telegram's limit is 4096 characters; a 5-item digest is about 2.5K.
+- Hard cap of 5 items. A day with no good match sends a one-line "nothing today" note.
+- Commands: `/profile` (show profile), `/refresh` (rebuild profile), `/run` (run the digest now). eve has no command registry for private chats, so the channel's `onMessage` handler routes them. They are also registered with BotFather `/setcommands` for the menu. `/run` calls the same digest function (`agent/lib/digest.ts`) as the schedule.
+- **Access:** the bot answers only your Telegram user id (allowlist in `onMessage`) and ignores everyone else. eve's default answers any private message, which would let anyone who finds the bot spend your model budget.
+
+### 6. Feedback (v1)
+
+- Inline buttons per item: 👍, 👎, "more like this", and for improvements "create issue".
+- The buttons are custom: sent with `reply_markup` and handled in the channel's `onCallbackQuery` hook. eve's built-in buttons cover only tool approvals and questions. `callback_data` is limited to 64 bytes, so encode it compactly (e.g. `up:<hnId>`).
+- Reactions are stored and fed into the matching prompt as examples of what you like and dislike.
+- "Create issue" drafts a GitHub issue and creates it only after you tap approve.
+
+### 7. LLM provider layer
+
+The pipeline never calls a model vendor directly. Every model call goes through an `LlmProvider` strategy, and config decides which strategy and models each stage uses.
+
+- **Strategies:**
+
+  | Strategy | Notes | Release |
+  | --- | --- | --- |
+  | Direct Anthropic API | default; eve's `eve/models/anthropic` helper, `ANTHROPIC_API_KEY` | PoC |
+  | Vercel AI Gateway | eve's native `"<provider>/<model>"` model strings; free tier offers only some models; BYOK needs purchased credits | v1 |
+  | Nebius AI Studio | OpenAI-compatible endpoint; serves its own model catalog | v1 |
+  | LLM routers (e.g. OpenRouter) | OpenAI-compatible; one key, many vendors | v1 |
+  | Direct OpenAI API | OpenAI models | v1 |
+
+- **Per-stage selection:** config sets a provider and model for each stage (filter, deep match, profile builder), so stages can use different providers. Model ids use the provider's own format (e.g. `claude-sonnet-5-5` on the Anthropic API, `anthropic/claude-sonnet-5.5` on AI Gateway). Selection lives in config (env vars), not code. Example:
+
+  ```ts
+  llm: {
+    filter:    { provider: "anthropic", model: "claude-haiku-5-5" },
+    deepMatch: { provider: "anthropic", model: "claude-sonnet-5-5" },
+    profile:   { provider: "anthropic", model: "claude-sonnet-5-5" },
+  }
+  ```
+
+- **One interface, two uses:** each strategy provides a plain completion call (used by the cheap filter and other tool-level calls) and the model value that eve's `agent.ts` and subagent `agent.ts` files expect. Only the direct Anthropic helper and Gateway strings have been confirmed in eve's docs. How each other strategy plugs into eve's `model` field is checked when it is built.
+- **Capabilities and pricing:** each strategy declares what it supports (prompt caching, batch API, structured output, control over thinking/reasoning) and its per-million-token prices. The pipeline uses a capability when available and works without it. The prices feed the per-run cost estimate and the daily cost cap.
+- **Secrets:** one env var per provider (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `NEBIUS_API_KEY`, …). Only the selected providers' keys are required.
+- **Switching is measured:** changing a provider or model changes output quality, so the eval set runs before a new default is adopted.
+
+## System architecture
+
+HN Scout is one eve agent with a daily pipeline, a weekly profile builder, a swappable LLM provider layer and a small store that keeps state between runs.
+
+```mermaid
+flowchart TD
+    S["Daily schedule (Vercel Schedule, beta)<br/>Hobby: starts within 15 min, no retries"] --> H["HN scout<br/>Algolia: since last run, 50+ points, ~55 stories"]
+    H --> F["Cheap filter · filter model (default Haiku 5.5)<br/>one batched call on titles, keeps top N = cap"]
+    F --> D["Deep match · deep-match model (default Sonnet 5.5)<br/>article + top comments + repo, max 5/day, keeps 3–5"]
+    D --> T["Digest to Telegram (HTML, owner only)<br/>improvement, playground project, TLDR lesson"]
+    P["Profile builder (weekly)<br/>GitHub repos, READMEs, deps, commits + interests form"] -- writes profile --> DB[("Storage (Upstash Redis)<br/>profile JSON · seen story IDs · runs · feedback")]
+    DB -- seen IDs, last run --> H
+    DB -- profile --> F
+    DB -- profile --> D
+    F -.-> L["LLM provider layer<br/>Anthropic · AI Gateway · Nebius · router · OpenAI"]
+    D -.-> L
+    P -.-> L
+    T -- taps --> FB["Feedback buttons (v1)<br/>thumbs up/down, more like this, approve issue"]
+    FB -- stores reactions --> DB
+```
+
+The daily pipeline runs top to bottom once a day. Every model call goes through the provider layer, which config points at a provider. Storage carries the profile, the stories already evaluated, run history and your feedback from one run to the next.
+
+### eve project layout (proposed)
+
+Exact file names follow eve's conventions at scaffold time.
+
+```
+hn-scout/
+  agent/
+    agent.ts              # root agent; model comes from the LLM provider layer
+    instructions.md       # role and quality rules
+    lib/
+      digest.ts           # daily pipeline, shared by the schedule and /run
+      llm/
+        provider.ts       # LlmProvider interface, capabilities, pricing
+        index.ts          # picks the strategy per stage from config
+        anthropic.ts      # direct Anthropic API (PoC default)
+        ai-gateway.ts     # Vercel AI Gateway (v1)
+        nebius.ts         # Nebius AI Studio (v1)
+        router.ts         # OpenRouter-style routers (v1)
+        openai.ts         # direct OpenAI API (v1)
+    tools/
+      fetch-hn.ts         # Algolia + HN API
+      fetch-article.ts    # article text
+      github.ts           # repos, READMEs, deps, commits
+      store.ts            # profile, seen stories, runs, feedback
+      send-telegram.ts
+    skills/
+      matching-rubric.md  # what counts as a specific link
+      output-formats.md   # improvement, project, lesson, alert
+    subagents/
+      profile-builder/agent.ts
+      deep-matcher/agent.ts
+    channels/
+      telegram.ts         # allowlist, commands, feedback buttons
+    schedules/
+      daily-digest.ts     # once a day, IANA time zone
+  evals/
+    evals.config.ts
+    matching.eval.ts      # ~20 labelled stories as an exported dataset
+```
+
+**State:** eve's built-in state (`defineState`) lasts one session, and every schedule run starts a new session. So seen stories, runs, feedback and the profile live in an external store, accessed through `tools/store.ts`. The default is Upstash Redis: its free tier (500K commands a month, 250 MB) fits easily, and Upstash publishes an eve adapter (`@upstash/agentkit-eve`). Neon Postgres is the alternative if SQL is wanted.
+
+**Business logic** lives in plain TypeScript under `agent/lib/`, so it survives eve upgrades and can be tested outside the agent loop.
+
+### Data model
+
+| Entity | Key fields | Written by |
+| --- | --- | --- |
+| Profile | GitHub handle, interests, skip topics, projects (repo, summary, stack, dependencies, current focus), updated at | profile builder |
+| Seen story | HN id, title, URL, evaluated at, verdict (sent / skipped), output type | daily run |
+| Digest | date, item HN ids, sent at | daily run |
+| Run | started at, finished at, status, stories fetched, deep matches used, provider + models, estimated cost | daily run |
+| Feedback (v1) | HN id, reaction, created at | Telegram buttons |
+
+## Data sources and integrations
+
+Every integration in the PoC is free; the only paid services are the LLM providers.
+
+| Integration | Used for | Auth | Cost | Release |
+| --- | --- | --- | --- | --- |
+| Algolia HN Search API | stories since the last run, filtered by points | none (10,000 requests / hour / IP) | free | PoC |
+| Official HN API (Firebase) | story details and top comments (first 10 `kids`, ranked order) | none (no rate limit stated) | free | PoC |
+| Article pages | full text for the deep match | none | free | PoC |
+| GitHub REST API | repos, READMEs, dependency files, commits | fine-grained read-only token (Contents: read, Metadata: read); required in practice, unauthenticated limit is 60 requests / hour | free | PoC |
+| Telegram Bot API | digest delivery, commands, inline buttons (webhook) | bot token from BotFather | free | PoC |
+| Upstash Redis (Vercel Marketplace) | profile, seen stories, runs, feedback | Marketplace integration | free tier | PoC |
+| Anthropic Claude API | default LLM provider: filtering, deep match, writing, profile | API key | pay per token | PoC |
+| Vercel AI Gateway | alternative LLM provider | Vercel OIDC, or BYOK with purchased credits | free tier (some models) / pay per token | v1 |
+| Nebius AI Studio | alternative LLM provider | API key | pay per token | v1 |
+| LLM router (e.g. OpenRouter) | alternative LLM provider | API key | pay per token | v1 |
+| OpenAI API | alternative LLM provider | API key | pay per token | v1 |
+| GitHub Issues API | creating approved issues | separate fine-grained token with Issues: write, so the read path stays read-only | free | v1 |
+| WhatsApp Business Cloud API | alternative channel | Meta business account; a daily digest is business-initiated, so it needs an approved template each day | per-message fees | later |
+
+**LinkedIn and X:** not fetched. LinkedIn's User Agreement forbids scraping, and its self-serve API does not expose the About section. X's API is now pay-per-use with no free tier. You paste your LinkedIn "About" text and a few lines describing your X activity into the profile form once.
+
+**Model access:** the default strategy gives eve the Anthropic API key directly (`import { anthropic } from "eve/models/anthropic"`, `ANTHROPIC_API_KEY` as a Vercel env var, explicit model ids such as `claude-haiku-5-5` and `claude-sonnet-5-5`). Vercel AI Gateway is a selectable strategy, not the default: its free tier offers only some models, and BYOK requires purchased Gateway credits (requests are rejected with a 402 without a positive balance).
+
+## Quality bar and success metrics
+
+The PoC succeeds if, after 2 weeks of daily use, at least half of the items are rated useful and you act on at least one suggestion a week.
+
+**Quality rules every item must pass before it is sent**
+
+- Names a specific repo, and for improvements a specific file or dependency.
+- Says something the article actually supports; no invented facts or versions.
+- Is not generic advice ("add tests", "consider caching") that would apply to any project.
+- Has not been sent before, even if the same topic trends again.
+
+**Metrics**
+
+| Metric | Target after 2 weeks | Measured by |
+| --- | --- | --- |
+| Useful rate | ≥ 50% of items 👍 | feedback buttons (v1), a manual log during the PoC |
+| Actions taken | ≥ 1 a week | self-reported log in the PoC; improvements applied, projects started, issues created in v1 |
+| Digest read rate | ≥ 5 of 7 days | self-reported in the PoC; days with any button tap in v1 (Telegram does not give bots read receipts) |
+| Run reliability | ≥ 95% of days delivered | Run records in storage |
+| Model cost | ≤ $10 a month | per-run cost estimate from token counts and provider prices, checked against the provider's usage dashboard |
+
+**Evaluation:** keep a small eval set of ~20 real HN stories paired with your profile and the expected verdict (send / skip, which type), written as a dataset in `evals/matching.eval.ts`. Run it with `eve eval` after every prompt change and before switching LLM provider or model, so tuning is measured rather than guessed. eve's LLM-judged assertions call a judge model, which adds a small cost per run.
+
+## Hosting and cost
+
+Hosting is free on Vercel Hobby. Model costs depend on the selected provider; with the default Claude setup they are about $8 a month.
+
+**Hosting:** develop locally with `eve dev`, then deploy to the Vercel Hobby plan (free, personal non-commercial use). The bot's usage is far below Hobby's allowances:
+
+| Resource | Hobby allowance | Expected use |
+| --- | --- | --- |
+| Function invocations | 1M / month | a few thousand |
+| Fluid active CPU | 4 h / month | minutes (model calls are I/O wait, not CPU) |
+| Workflow events | 50K / month | about 3K–9K, depending on steps per run |
+| Function duration | 300 s per step | each deep match is its own step |
+| Schedules (beta) | every 15 min at most, starts within a 15-min window, 5,000 runs / billing period | 30 runs / month (PoC); ~2,900 with 15-min alerts (v1) |
+
+Going over a Hobby allowance can pause the deployment, so the daily deep-match cap also protects hosting. Urgent alerts in v1 can run every 15 minutes on Hobby, with no external trigger and no Pro plan. Schedules is in beta, so re-check these limits before building v1. `eve dev` never fires schedules on its own; trigger them locally with `POST /eve/v1/dev/schedules/<name>`.
+
+**Model costs.** These reference figures are for Claude via the direct Anthropic API. Assumptions: about 55 stories a day filtered, ~12K tokens in and ~2K out per deep match, and a weekly profile rebuild (~$1 a month on Sonnet 5.5). Other strategies get their own rows once chosen, using the prices each strategy declares.
+
+| Setup | Filter model | Deep-match model | Estimated cost / month |
+| --- | --- | --- | --- |
+| Recommended for PoC | Haiku 5.5 | Sonnet 5.5, max 5 a day | about $8 |
+| Budget | Haiku 5.5 | Haiku 5.5, 10 a day | under $1 |
+| Balanced | Haiku 5.5 | Sonnet 5.5, 10 a day | about $14 |
+| Premium | Haiku 5.5 | Opus 5.5, 10 a day | about $29 |
+
+Prices per million tokens (input / output): Haiku 5.5 $0.10 / $0.50 (prompts up to 100K tokens), Sonnet 5.5 $2 / $10, Opus 5.5 $4 / $20. One Sonnet 5.5 deep match costs about $0.044. The $10 goal holds up to about 6.7 Sonnet deep matches a day.
+
+What moves these numbers:
+
+- **Thinking tokens:** Sonnet 5.5's adaptive thinking cannot be turned off, and thinking is billed as output. At ~3K thinking tokens per deep match, cost per match rises about 70%. Use a low effort setting, and log real token counts in the Run record.
+- **Tokenizer:** Claude 5.x models produce about 30% more tokens for the same text than older models, so token estimates from older rules of thumb run low.
+- **Prompt caching:** only the profile and rubric prefix (~3K tokens) is cacheable, which saves under $1 a month here.
+- **Batch API:** 50% off (Sonnet 5.5 $1 / $5) for a non-urgent daily digest. It needs direct calls outside eve's agent loop, and only some strategies support it. Later optimization.
+
+Sources: [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing), [Vercel Hobby](https://vercel.com/docs/plans/hobby), [Vercel Schedules limits](https://vercel.com/docs/schedules/limits), [Workflows pricing](https://vercel.com/docs/workflows/pricing), [AI Gateway pricing](https://vercel.com/docs/ai-gateway/pricing). Full arithmetic is in [docs/research/prd-validation.md](docs/research/prd-validation.md).
+
+## Milestones and roadmap
+
+The PoC takes about 3 focused days; v1 starts only after two weeks of daily use show the digest is worth reading.
+
+| Phase | Effort | Scope | Gate to next phase |
+| --- | --- | --- | --- |
+| PoC | ~3 days, 14–20 h | Day 1: local run with `eve dev`, LLM provider interface + direct Anthropic strategy, hand-written profile, HN scout + 2-stage matching, digest arrives in Telegram (owner allowlist, HTML). Day 2: GitHub profile builder, Upstash store, `/profile` `/refresh` `/run` commands. Day 3: eval set, deploy to Vercel Hobby, daily schedule live. | ≥ 50% useful after 2 weeks |
+| v1 | ~1 week of evenings, 20–30 h | Feedback buttons + learning, prompt tuning against the eval set, urgent dependency alerts on a 15-min schedule, GitHub issues after approval, profile view and edit, more LLM provider strategies (AI Gateway, Nebius, router, OpenAI). | v1 stable |
+| Later | after v1 is stable | WhatsApp channel; sources beyond HN (Reddit, newsletters, arXiv). | — |
+
+Estimates assume Claude Code-driven development with a 30–50% buffer for the beta platform pieces (Vercel Schedules) and eve upgrades. Most of the time goes into tuning prompts against real digests, not writing code.
+
+## Risks and open questions
+
+The biggest risk is generic, low-value suggestions; the quality rules and the eval set exist to catch it early.
+
+| Risk | Impact | Mitigation |
+| --- | --- | --- |
+| Suggestions are generic or wrong | you stop reading the digest | hard rule: name a repo + file or dependency; eval set; drop items without a specific link |
+| eve changes between versions; Vercel Schedules is beta | rework, broken deploys | pin the eve version; keep business logic in plain TypeScript under `agent/lib/` |
+| A scheduled run fails and is not retried | missed digest | window since last successful run + dedupe; `/run` fallback; Run records show gaps |
+| Article pages block fetching or are paywalled | thin deep matches | fall back to title + HN comments; mark the item as "based on discussion" |
+| Schedule starts up to 15 min late on Hobby | digest arrives slightly late | acceptable for a daily digest |
+| Model costs creep up (thinking tokens, more matches) | over budget | hard daily deep-match cap; low effort setting; per-run cost estimate; usage alerts |
+| Switching LLM provider or model lowers quality | worse picks | run the eval set before changing the default; per-stage selection lets you switch one stage at a time |
+| Anyone who finds the bot can talk to it | model budget spent by strangers | owner-only allowlist in the Telegram channel |
+| Profile goes stale | irrelevant picks | weekly rebuild; `/refresh` command |
+
+**Open questions**
+
+- [ ] Which GitHub handle, and include private repos?
+- [ ] Digest hour and time zone?
+- [x] Which storage? Upstash Redis: eve has no built-in cross-run store, Upstash has an eve adapter, and the free tier fits. Neon if SQL is needed later.
+- [x] How does eve store state between runs? It doesn't: `defineState` lasts one session and each schedule run is a new session. Cross-run state goes in our own store.
+- [x] Does eve's Telegram channel support inline buttons? Only for tool approvals and questions; feedback buttons are custom code via `reply_markup` + `onCallbackQuery`, inside the channel file (no separate webhook).
+- [ ] Default deep-match model: Sonnet 5.5, or Haiku 5.5 to keep cost near zero? Decide by running the eval set on both.
+- [ ] Deep-match cap and filter design: cap 5 (fits the budget, some days under 3 items), cap 7 (fills the digest, ~$10+), or a Haiku first pass over ~15 with Sonnet only for the final ~5?
+- [ ] After direct Anthropic, which LLM provider strategies first, and which models per stage on each? Providers like Nebius and OpenAI serve different model families, so per-stage defaults differ by provider.
+- [ ] Which advisory source feeds urgent alerts (e.g. GitHub Advisory Database)? HN alone won't catch most dependency vulnerabilities.
