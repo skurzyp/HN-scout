@@ -49,12 +49,20 @@ One entry in a Digest: a single Story turned into a suggestion of exactly one Ou
 _Avoid_: Pick, card, entry
 
 **Output type**:
-The kind of suggestion an Item or alert makes: improvement, playground project, TLDR lesson, or urgent alert.
+The kind of suggestion an Item makes: improvement, playground project, or TLDR lesson.
 _Avoid_: Category, format, item type
 
 **Urgent alert**:
-A message sent outside the Digest, as soon as it is found, about a vulnerability or breaking change in a dependency the Owner actually uses.
+A Telegram message sent outside the Digest, as soon as it is found, about an Advisory that affects the version of a Watched dependency the Owner actually uses.
 _Avoid_: Notification, warning, security digest
+
+**Advisory**:
+A published security record, a vulnerability or a malicious package, that names the affected versions of a package.
+_Avoid_: CVE, vuln, security issue
+
+**Watched dependency**:
+A direct dependency of one of the Owner's repos, together with the version that repo uses, checked against new Advisories.
+_Avoid_: Package, dep, inventory
 
 ### Operations
 
