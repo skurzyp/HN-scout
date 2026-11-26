@@ -1,17 +1,21 @@
 # HN Scout
 
-A personal agent that reads Hacker News daily and sends its single user only the few stories that matter to their own projects, each with a concrete suggestion.
+A personal, self-hosted agent that reads Hacker News daily and sends its Owner only the few stories that matter to their own projects, each with a concrete suggestion.
 
 ## Language
 
-### Sources and the user
+### Sources and the Owner
+
+**Owner**:
+The one person a deployment serves: whose GitHub repos build the Profile and whose Telegram account receives the Digest. Each Owner runs their own deployment.
+_Avoid_: User, account, operator
 
 **Story**:
 A Hacker News submission (link, Show HN or Ask HN) together with its top comments.
 _Avoid_: Post, article, link
 
 **Profile**:
-What HN Scout knows about the user: their projects (stack, dependencies, current focus) inferred from GitHub, plus their stated interests, skip topics and things to learn.
+What HN Scout knows about the Owner: their projects (stack, dependencies, current focus) inferred from GitHub, plus their stated interests, skip topics and things to learn.
 _Avoid_: User model, persona, settings
 
 ### Matching
@@ -24,7 +28,7 @@ _Avoid_: Pre-filter, triage, first pass
 The second matching stage: a careful read of one Story's full text and comments next to the most relevant project, deciding whether a real, specific link exists.
 _Avoid_: Analysis, scoring, evaluation
 
-### What the user receives
+### What the Owner receives
 
 **Digest**:
 The one Telegram message sent each day, holding up to five Items, or a short note that nothing matched.
@@ -39,7 +43,7 @@ The kind of suggestion an Item or alert makes: improvement, playground project, 
 _Avoid_: Category, format, item type
 
 **Urgent alert**:
-A message sent outside the Digest, as soon as it is found, about a vulnerability or breaking change in a dependency the user actually uses.
+A message sent outside the Digest, as soon as it is found, about a vulnerability or breaking change in a dependency the Owner actually uses.
 _Avoid_: Notification, warning, security digest
 
 ### Operations
