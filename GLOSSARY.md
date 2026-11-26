@@ -28,6 +28,10 @@ _Avoid_: Pre-filter, triage, first pass
 The second matching stage: a careful read of one Story's full text and comments next to the Profile, deciding whether a real, specific link to a project or a stated interest exists.
 _Avoid_: Analysis, scoring, evaluation
 
+**Deep-match cap**:
+The most Stories that get a Deep match in one day; the Cheap filter keeps exactly that many.
+_Avoid_: Limit, quota, top N
+
 ### Models
 
 **Provider**:
@@ -69,6 +73,10 @@ _Avoid_: Package, dep, inventory
 **Run**:
 One execution of the daily pipeline, from fetching Stories to sending (or failing to send) the Digest.
 _Avoid_: Job, execution, batch
+
+**Cost cap**:
+The most the deployment may spend on model calls in one day of the Owner's time zone, across every Model slot. Once it is reached, no model call starts until midnight; a Digest still goes out with what was found before it.
+_Avoid_: Budget, spend limit, quota
 
 ### Learning
 
