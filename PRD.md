@@ -25,7 +25,7 @@ HN Scout ships as one release, **v1**, delivered as soon as possible. It has to 
 - Learn from 👍 / 👎 feedback so picks improve week over week.
 - Send urgent alerts for security issues or breaking changes in dependencies you use.
 - Draft GitHub issues from an improvement, created only after your approval.
-- Keep the LLM provider interchangeable: the pipeline talks to a provider interface, and config selects which provider and models each stage uses. v1 ships three strategies: direct Anthropic (default), Vercel AI Gateway, and one generic OpenAI-compatible strategy (covers Nebius AI Studio, OpenRouter and OpenAI).
+- Keep the LLM provider interchangeable: the pipeline talks to a provider interface, and config selects which provider and model each model slot uses. v1 ships three strategies: direct Anthropic (default), Vercel AI Gateway, and one generic OpenAI-compatible strategy (covers Nebius AI Studio, OpenRouter and OpenAI).
 
 **Non-goals**
 
@@ -50,7 +50,7 @@ All stories ship in v1.
 | 4 | get a concrete improvement tied to a file or dependency | I can fix or upgrade something the same day |
 | 5 | get a small project idea using a new technology | I learn by building, not just reading |
 | 6 | read a 5-line explanation of a concept with the source link | I understand it quickly and can go deeper |
-| 7 | choose which LLM provider and models each stage uses, by config | I can trade cost, quality and hosting without code changes |
+| 7 | choose which LLM provider and model each part of the pipeline uses, by config | I can trade cost, quality and hosting without code changes |
 | 8 | react with 👍 / 👎 / more like this | future digests fit me better |
 | 9 | be alerted right away about a vulnerability in a dependency I use | I patch before it bites |
 | 10 | approve turning an improvement into a GitHub issue | good ideas land in my backlog with one tap |
@@ -81,7 +81,7 @@ Seven components make up v1. Urgent alerts, profile viewing and editing, and Git
 
 1. **Cheap filter:** the filter model scores every story title + URL against the profile in one batched call and keeps the top N, where N is the daily deep-match cap. This is a plain model call inside a tool, not a full agent turn.
 2. **Deep match:** the deep-match model reads the full article and top 10 HN comments for each survivor, together with the most relevant repo's profile entry, and decides whether there is a real, specific link.
-    - **Hard daily cap** on deep matches (default 5, configurable). This is a requirement, not a tuning knob: with Sonnet 5.5 the $10 goal breaks at about 6.7 deep matches a day.
+    - **Hard daily cap** on deep matches (default 5, configurable). This is a requirement, not a tuning knob: it bounds spend whichever model is selected. On the default Haiku 5.5 a deep match costs a fraction of a cent, but after an upgrade to Sonnet 5.5 the $10 goal breaks at about 6.7 deep matches a day.
     - Each deep match runs as its own step (a deep-matcher subagent call), so no single step approaches Vercel Hobby's 300 s function limit.
     - Items without a specific link are dropped.
     - Survivors are ranked; the top 3–5 go into the digest. Because items get dropped, a cap of 5 can yield fewer than 3 items on some days.
@@ -115,29 +115,52 @@ Each item in the digest is exactly one of these, chosen by the deep-match step:
 
 ### 7. LLM provider layer
 
-The pipeline never calls a model vendor directly. Every model call goes through an `LlmProvider` strategy, and config decides which strategy and models each stage uses.
+The pipeline never calls a model vendor directly. Every model call goes through an `LlmProvider` strategy, and config decides which provider and model each model slot uses.
 
 - **Strategies:**
 
   | Strategy | Notes |
   | --- | --- |
   | Direct Anthropic API | default; eve's `eve/models/anthropic` helper, `ANTHROPIC_API_KEY` |
-  | Vercel AI Gateway | eve's native `"<provider>/<model>"` model strings; free tier offers only some models; BYOK needs purchased credits |
-  | OpenAI-compatible | one generic strategy configured by base URL + API key; covers Nebius AI Studio, OpenRouter and the direct OpenAI API, each with its own model catalog |
+  | Vercel AI Gateway | eve's native `"<provider>/<model>"` model strings; the free tier's models are not Claude, so Claude on Gateway needs purchased credits (as does BYOK) |
+  | OpenAI-compatible | one generic strategy configured by base URL + API key, one endpoint per deployment; covers Nebius AI Studio (now Nebius Token Factory), OpenRouter and the direct OpenAI API, each with its own model catalog |
 
-- **Per-stage selection:** config sets a provider and model for each stage (filter, deep match, profile builder), so stages can use different providers. Model ids use the provider's own format (e.g. `claude-sonnet-5-5` on the Anthropic API, `anthropic/claude-sonnet-5.5` on AI Gateway). Selection lives in config (env vars), not code. Example:
+  There is no dedicated OpenAI or OpenRouter strategy: the generic one loses only eve-managed prompt caching, which saves under $1 a month here.
 
-  ```ts
-  llm: {
-    filter:    { provider: "anthropic", model: "claude-haiku-5-5" },
-    deepMatch: { provider: "anthropic", model: "claude-sonnet-5-5" },
-    profile:   { provider: "anthropic", model: "claude-sonnet-5-5" },
-  }
+- **Model slots:** four places make model calls, and each gets its own provider and model, so slots can mix providers.
+
+  | Slot | Used for |
+  | --- | --- |
+  | `filter` | Cheap filter |
+  | `deepMatch` | Deep match; also the judge model for `eve eval` |
+  | `profile` | Profile builder |
+  | `agent` | root agent: Telegram conversation, `/profile` edits, issue drafts, Urgent alert wording |
+
+  eve's compaction model stays at eve's default.
+
+- **Config:** selection is setup config (env vars), not a runtime setting, so switching a provider or model takes a redeploy, which is also when the eval set should run. `LLM_PROVIDER` sets every slot; per-slot variables override it.
+
+  ```
+  LLM_PROVIDER=anthropic          # anthropic | gateway | openai-compatible (default: anthropic)
+  LLM_<SLOT>_PROVIDER=...         # optional override for one slot
+  LLM_<SLOT>_MODEL=...            # optional on anthropic/gateway; required on openai-compatible
+  LLM_<SLOT>_PRICE=<in>/<out>     # optional, $ per million tokens, for models outside the built-in table
+  LLM_<SLOT>_CONTEXT_WINDOW=...   # required for DEEP_MATCH and AGENT on openai-compatible
+  #   <SLOT> = FILTER | DEEP_MATCH | PROFILE | AGENT
+
+  ANTHROPIC_API_KEY
+  AI_GATEWAY_API_KEY              # only off Vercel; on Vercel, Gateway authenticates with OIDC
+  OPENAI_COMPATIBLE_BASE_URL
+  OPENAI_COMPATIBLE_API_KEY
   ```
 
+  Model ids use the provider's own format (e.g. `claude-haiku-5-5` on the Anthropic API, `anthropic/claude-haiku-5.5` on AI Gateway). Provider and model are separate variables because some ids contain colons (e.g. OpenRouter's `:free` suffix). Only the selected providers' secrets are required.
+
+- **Defaults:** every slot defaults to Haiku 5.5 to keep cost near zero: `claude-haiku-5-5` on the Anthropic API, `anthropic/claude-haiku-5.5` on AI Gateway. These defaults are provisional: running the eval set decides whether deep match moves to Sonnet 5.5 (see Open questions). The OpenAI-compatible strategy has no built-in defaults, because its base URL can point at any catalog: every slot it serves needs `LLM_<SLOT>_MODEL`. The setup guide lists recommended picks for Nebius, OpenRouter and OpenAI: a model, price and context window for each slot.
+- **Startup validation:** the app refuses to start if a selected provider's key or base URL is missing, if an OpenAI-compatible slot has no model, or if `deepMatch` or `agent` runs on OpenAI-compatible without `LLM_<SLOT>_CONTEXT_WINDOW`. Those two slots run inside eve's agent loop, and eve fails a turn when the model is not in the Gateway catalog and its context window is unknown.
 - **One interface, two uses:** each strategy provides a plain completion call (used by the cheap filter and other tool-level calls) and the model value that eve's `agent.ts` and subagent `agent.ts` files expect. eve's `model` field takes a Gateway string or any AI SDK language model, and the same value works in a plain AI SDK `generateText` call, so one model value per strategy serves both uses. The OpenAI-compatible strategy uses `@ai-sdk/openai-compatible`.
-- **Capabilities and pricing:** each strategy declares what it supports (prompt caching, batch API, structured output, control over thinking/reasoning) and its per-million-token prices. The pipeline uses a capability when available and works without it. The prices feed the per-run cost estimate and the daily cost cap.
-- **Secrets:** one env var per provider (`ANTHROPIC_API_KEY`, `AI_GATEWAY_API_KEY` off Vercel, and a base URL + key for the OpenAI-compatible endpoint). Only the selected providers' keys are required. The exact config shape is still open (see Open questions).
+- **Capabilities in v1:** each strategy provides the model value, plain completion, structured output (the cheap filter and deep match return JSON) and reasoning effort (passed through best-effort on OpenAI-compatible). Prompt caching is whatever eve does automatically inside the agent loop; tool-level calls add no cache markers. The batch API is out of v1; its capability flag stays in the interface so it can be added later.
+- **Pricing:** a built-in table holds per-million-token prices for Claude Haiku, Sonnet and Opus 5.5 under both id formats. Any other model takes `LLM_<SLOT>_PRICE`. Without a known price, startup logs a warning and the Run records the cost as unknown; the daily deep-match cap still bounds spend. Prices feed the per-run cost estimate and the daily cost cap.
 - **Switching is measured:** changing a provider or model changes output quality, so the eval set runs before a new default is adopted.
 
 ## System architecture
@@ -148,7 +171,7 @@ HN Scout is one eve agent with a daily pipeline, a weekly profile builder, a swa
 flowchart TD
     S["Daily schedule (Vercel Schedule, beta)<br/>Hobby: starts within 15 min, no retries"] --> H["HN scout<br/>Algolia: since last run, 50+ points, ~55 stories"]
     H --> F["Cheap filter · filter model (default Haiku 5.5)<br/>one batched call on titles, keeps top N = cap"]
-    F --> D["Deep match · deep-match model (default Sonnet 5.5)<br/>article + top comments + repo, max 5/day, keeps 3–5"]
+    F --> D["Deep match · deep-match model (default Haiku 5.5)<br/>article + top comments + repo, max 5/day, keeps 3–5"]
     D --> T["Digest to Telegram (HTML, owner only)<br/>improvement, playground project, TLDR lesson"]
     P["Profile builder (weekly)<br/>GitHub repos, READMEs, deps, commits + interests form"] -- writes profile --> DB[("Storage (Upstash Redis)<br/>profile JSON · seen story IDs · runs · feedback")]
     DB -- seen IDs, last run --> H
@@ -176,7 +199,7 @@ hn-scout/
       digest.ts           # daily pipeline, shared by the schedule and /run
       llm/
         provider.ts       # LlmProvider interface, capabilities, pricing
-        index.ts          # picks the strategy per stage from config
+        index.ts          # picks the strategy per model slot from config
         anthropic.ts      # direct Anthropic API (default)
         ai-gateway.ts     # Vercel AI Gateway
         openai-compatible.ts  # base URL + key: Nebius, OpenRouter, OpenAI
@@ -212,7 +235,7 @@ hn-scout/
 | Profile | GitHub handle, interests, skip topics, projects (repo, summary, stack, dependencies, current focus), updated at | profile builder |
 | Seen story | HN id, title, URL, evaluated at, verdict (sent / skipped), output type | daily run |
 | Digest | date, item HN ids, sent at | daily run |
-| Run | started at, finished at, status, stories fetched, deep matches used, provider + models, estimated cost | daily run |
+| Run | started at, finished at, status, stories fetched, deep matches used, provider + model per slot, estimated cost | daily run |
 | Feedback | HN id, reaction, created at | Telegram buttons |
 
 ## Data sources and integrations
@@ -259,11 +282,11 @@ v1 succeeds if, after 2 weeks of daily use, at least half of the items are rated
 | Run reliability | ≥ 95% of days delivered | Run records in storage |
 | Model cost | ≤ $10 a month | per-run cost estimate from token counts and provider prices, checked against the provider's usage dashboard |
 
-**Evaluation:** keep a small eval set of ~20 real HN stories paired with your profile and the expected verdict (send / skip, which type), written as a dataset in `evals/matching.eval.ts`. Run it with `eve eval` after every prompt change and before switching LLM provider or model, so tuning is measured rather than guessed. eve's LLM-judged assertions call a judge model, which adds a small cost per run.
+**Evaluation:** keep a small eval set of ~20 real HN stories paired with your profile and the expected verdict (send / skip, which type), written as a dataset in `evals/matching.eval.ts`. Run it with `eve eval` after every prompt change and before switching LLM provider or model, so tuning is measured rather than guessed. eve's LLM-judged assertions call a judge model (the `deepMatch` slot's provider and model), which adds a small cost per run.
 
 ## Hosting and cost
 
-Hosting is free on Vercel Hobby. Model costs depend on the selected provider; with the default Claude setup they are about $8 a month.
+Hosting is free on Vercel Hobby. Model costs depend on the selected provider and models; with the default setup (Haiku 5.5 in every slot) they are under $1 a month, and upgrading deep match to Sonnet 5.5 brings them to about $8.
 
 **Hosting:** develop locally with `eve dev`, then deploy to the Vercel Hobby plan (free, personal non-commercial use). The bot's usage is far below Hobby's allowances:
 
@@ -277,23 +300,24 @@ Hosting is free on Vercel Hobby. Model costs depend on the selected provider; wi
 
 Going over a Hobby allowance can pause the deployment, so the daily deep-match cap also protects hosting. Urgent alerts can run every 15 minutes on Hobby, with no external trigger and no Pro plan. Schedules is in beta, so re-check these limits before building. `eve dev` never fires schedules on its own; trigger them locally with `POST /eve/v1/dev/schedules/<name>`.
 
-**Model costs.** These reference figures are for Claude via the direct Anthropic API. Assumptions: about 55 stories a day filtered, ~12K tokens in and ~2K out per deep match, and a weekly profile rebuild (~$1 a month on Sonnet 5.5). Other strategies get their own rows once chosen, using the prices each strategy declares.
+**Model costs.** These reference figures are for Claude via the direct Anthropic API. Assumptions: about 55 stories a day filtered, ~12K tokens in and ~2K out per deep match, and a weekly profile rebuild (~$1 a month on Sonnet 5.5, a few cents on Haiku 5.5). The default row runs every slot on Haiku 5.5; the upgrade rows assume `profile` and `agent` on Sonnet 5.5. Other providers are priced from the built-in table or `LLM_<SLOT>_PRICE`.
 
 | Setup | Filter model | Deep-match model | Estimated cost / month |
 | --- | --- | --- | --- |
-| Recommended default | Haiku 5.5 | Sonnet 5.5, max 5 a day | about $8 |
-| Budget | Haiku 5.5 | Haiku 5.5, 10 a day | under $1 |
+| Default | Haiku 5.5 | Haiku 5.5, max 5 a day | under $1 |
+| Budget, more matches | Haiku 5.5 | Haiku 5.5, 10 a day | under $1 |
+| Sonnet deep match | Haiku 5.5 | Sonnet 5.5, max 5 a day | about $8 |
 | Balanced | Haiku 5.5 | Sonnet 5.5, 10 a day | about $14 |
 | Premium | Haiku 5.5 | Opus 5.5, 10 a day | about $29 |
 
-Prices per million tokens (input / output): Haiku 5.5 $0.10 / $0.50 (prompts up to 100K tokens), Sonnet 5.5 $2 / $10, Opus 5.5 $4 / $20. One Sonnet 5.5 deep match costs about $0.044. The $10 goal holds up to about 6.7 Sonnet deep matches a day.
+Prices per million tokens (input / output): Haiku 5.5 $0.10 / $0.50 (prompts up to 100K tokens), Sonnet 5.5 $2 / $10, Opus 5.5 $4 / $20. One Haiku 5.5 deep match costs about $0.002, one Sonnet 5.5 deep match about $0.044. The $10 goal holds up to about 6.7 Sonnet deep matches a day.
 
 What moves these numbers:
 
-- **Thinking tokens:** Sonnet 5.5's adaptive thinking cannot be turned off, and thinking is billed as output. At ~3K thinking tokens per deep match, cost per match rises about 70%. Use a low effort setting, and log real token counts in the Run record.
+- **Thinking tokens:** Sonnet 5.5's adaptive thinking cannot be turned off (Haiku 5.5's can), and thinking is billed as output. At ~3K thinking tokens per deep match, cost per match rises about 70%. Use a low effort setting, and log real token counts in the Run record.
 - **Tokenizer:** Claude 5.x models produce about 30% more tokens for the same text than older models, so token estimates from older rules of thumb run low.
-- **Prompt caching:** only the profile and rubric prefix (~3K tokens) is cacheable, which saves under $1 a month here.
-- **Batch API:** 50% off (Sonnet 5.5 $1 / $5) for a non-urgent daily digest. It needs direct calls outside eve's agent loop, and only some strategies support it. Later optimization.
+- **Prompt caching:** only the profile and rubric prefix (~3K tokens) is cacheable, which saves under $1 a month here. v1 relies on eve's automatic caching inside the agent loop and adds no manual cache markers.
+- **Batch API:** 50% off (Sonnet 5.5 $1 / $5) for a non-urgent daily digest. It needs direct calls outside eve's agent loop, and only some strategies support it. Out of v1; the capability flag stays in the provider interface.
 
 Sources: [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing), [Vercel Hobby](https://vercel.com/docs/plans/hobby), [Vercel Schedules limits](https://vercel.com/docs/schedules/limits), [Workflows pricing](https://vercel.com/docs/workflows/pricing), [AI Gateway pricing](https://vercel.com/docs/ai-gateway/pricing).
 
@@ -322,7 +346,7 @@ The biggest risk is generic, low-value suggestions; the quality rules and the ev
 | Article pages block fetching or are paywalled | thin deep matches | fall back to title + HN comments; mark the item as "based on discussion" |
 | Schedule starts up to 15 min late on Hobby | digest arrives slightly late | acceptable for a daily digest |
 | Model costs creep up (thinking tokens, more matches) | over budget | hard daily deep-match cap; low effort setting; per-run cost estimate; usage alerts |
-| Switching LLM provider or model lowers quality | worse picks | run the eval set before changing the default; per-stage selection lets you switch one stage at a time |
+| Switching LLM provider or model lowers quality | worse picks | run the eval set before changing the default; per-slot selection lets you switch one model slot at a time |
 | Anyone who finds the bot can talk to it | model budget spent by strangers | owner-only allowlist in the Telegram channel |
 | Profile goes stale | irrelevant picks | weekly rebuild; `/refresh` command |
 
@@ -333,14 +357,14 @@ Listed roughly in build order.
 - [ ] Which GitHub handle, and which repos count (private, forks, archived, an activity cut-off)?
 - [ ] Digest hour and IANA time zone?
 - [ ] Matching funnel: which points threshold, how many cheap-filter survivors, and what daily deep-match cap reliably fill a 3–5 item digest within budget? Options include cap 5 (fits the budget, some days under 3 items), cap 7 (fills the digest, ~$10+), or a Haiku first pass over ~15 with Sonnet only for the final ~5.
-- [ ] Default deep-match model (Sonnet 5.5, or Haiku 5.5 to keep cost near zero), its effort setting, the daily cost cap, and what happens when the cap is hit. Decide by running the eval set on both models.
-- [ ] Provider config: the env-var shape for per-stage provider + model selection, and the default models per stage for each of the three strategies. Nebius and OpenAI serve different model families, so per-stage defaults differ by provider.
+- [ ] Deep-match model: v1 defaults every slot to Haiku 5.5; does deep match need Sonnet 5.5? Also its effort setting, the daily cost cap, and what happens when the cap is hit. Decide by running the eval set on both models.
 - [ ] Run reliability: how v1 reaches ≥ 95% delivered days when failed schedule runs are not retried (a watchdog on the 15-min schedule?), how a run is made idempotent, and what `/run` does when today's digest was already sent.
 - [ ] Profile input and editing: how interests, skip topics and pasted LinkedIn/X text get in, how you view and correct the inferred profile, and how manual edits survive the weekly rebuild.
 - [ ] Feedback learning: what 👍, 👎 and "more like this" each mean, how reactions shape later picks, how many are used, whether old feedback decays, and how to tell learning is working.
 - [ ] Urgent alerts: what triggers one, at what cadence and severity threshold, how alerts dedupe against each other and the digest, and what the message contains.
 - [ ] GitHub issue drafting: what goes into the draft, how it is approved or edited in Telegram, and which repo it lands in.
 - [ ] Eval set: can real 👍 / 👎 reactions seed or replace the hand-labelled ~20-story set, and which assertions are LLM-judged?
+- [ ] Setup guide: the full env var list, and recommended picks (model, price, context window per slot) for Nebius, OpenRouter and OpenAI on the OpenAI-compatible strategy.
 
 **Resolved**
 
@@ -348,4 +372,5 @@ Listed roughly in build order.
 - [x] How does eve store state between runs? It doesn't: `defineState` lasts one session and each schedule run is a new session. Cross-run state goes in our own store.
 - [x] Does eve's Telegram channel support inline buttons? Only for tool approvals and questions; feedback buttons are custom code via `reply_markup` + `onCallbackQuery`, inside the channel file (no separate webhook).
 - [x] Which LLM provider strategies ship? Direct Anthropic (default), Vercel AI Gateway, and one generic OpenAI-compatible strategy covering Nebius AI Studio, OpenRouter and OpenAI.
+- [x] Provider config and defaults? Four model slots (`filter`, `deepMatch`, `profile`, `agent`) set by env vars: `LLM_PROVIDER` plus per-slot `LLM_<SLOT>_PROVIDER` / `_MODEL` / `_PRICE` / `_CONTEXT_WINDOW`. Every slot defaults to Haiku 5.5 on Anthropic and Gateway (provisional); OpenAI-compatible needs an explicit model per slot. See section 7.
 - [x] Which advisory source feeds urgent alerts? OSV.dev as primary (batched queries, no auth, ~40 ecosystems), the GitHub Advisory Database as fallback. Advisory feeds do not cover breaking changes; those need semver-major detection from package registry metadata.
