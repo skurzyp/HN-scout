@@ -1,0 +1,49 @@
+# HN Scout
+
+A personal agent that reads Hacker News daily and sends its single user only the few stories that matter to their own projects, each with a concrete suggestion.
+
+## Language
+
+### Sources and the user
+
+**Story**:
+A Hacker News submission (link, Show HN or Ask HN) together with its top comments.
+_Avoid_: Post, article, link
+
+**Profile**:
+What HN Scout knows about the user: their projects (stack, dependencies, current focus) inferred from GitHub, plus their stated interests, skip topics and things to learn.
+_Avoid_: User model, persona, settings
+
+### Matching
+
+**Cheap filter**:
+The first matching stage: a fast pass over every new Story's title and URL against the Profile that keeps only the most promising few.
+_Avoid_: Pre-filter, triage, first pass
+
+**Deep match**:
+The second matching stage: a careful read of one Story's full text and comments next to the most relevant project, deciding whether a real, specific link exists.
+_Avoid_: Analysis, scoring, evaluation
+
+### What the user receives
+
+**Digest**:
+The one Telegram message sent each day, holding up to five Items, or a short note that nothing matched.
+_Avoid_: Newsletter, report, summary
+
+**Item**:
+One entry in a Digest: a single Story turned into a suggestion of exactly one Output type, with the reason it was picked.
+_Avoid_: Pick, card, entry
+
+**Output type**:
+The kind of suggestion an Item or alert makes: improvement, playground project, TLDR lesson, or urgent alert.
+_Avoid_: Category, format, item type
+
+**Urgent alert**:
+A message sent outside the Digest, as soon as it is found, about a vulnerability or breaking change in a dependency the user actually uses.
+_Avoid_: Notification, warning, security digest
+
+### Operations
+
+**Run**:
+One execution of the daily pipeline, from fetching Stories to sending (or failing to send) the Digest.
+_Avoid_: Job, execution, batch
