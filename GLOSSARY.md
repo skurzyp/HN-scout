@@ -25,7 +25,7 @@ The first matching stage: a fast pass over every new Story's title and URL again
 _Avoid_: Pre-filter, triage, first pass
 
 **Deep match**:
-The second matching stage: a careful read of one Story's full text and comments next to the most relevant project, deciding whether a real, specific link exists.
+The second matching stage: a careful read of one Story's full text and comments next to the Profile, deciding whether a real, specific link to a project or a stated interest exists.
 _Avoid_: Analysis, scoring, evaluation
 
 ### Models
@@ -49,7 +49,7 @@ One entry in a Digest: a single Story turned into a suggestion of exactly one Ou
 _Avoid_: Pick, card, entry
 
 **Output type**:
-The kind of suggestion an Item makes: improvement, playground project, or TLDR lesson.
+The kind of suggestion an Item makes: improvement, playground project, TLDR lesson, or worth reading (a Story tied to one of the Owner's stated interests rather than to a project).
 _Avoid_: Category, format, item type
 
 **Urgent alert**:

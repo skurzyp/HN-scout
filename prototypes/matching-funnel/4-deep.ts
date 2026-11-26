@@ -1,12 +1,12 @@
 // PROTOTYPE, throwaway. Deep match cascade on each day's top survivors:
-//   MODELS.deep (gpt-5.4-nano) deep-matches the union of the top 15 at thresholds 20/30/50;
+//   MODELS.deep (gpt-6-luna) deep-matches the union of the top 15 at thresholds 20/30/50;
 //   if CONFIRM_MODEL is set (e.g. gpt-5.4-mini), it re-checks only what the first pass keeps.
-// Resumable: results go to data/deep.json, fetched content to data/content.json.
+// Resumable: results go to data/$DEEP_OUT (default deep.json), fetched content to data/content.json.
 import { z } from "zod";
 import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
 import {
-  readJson, writeJson, has, pool, parse, MODELS, PROFILE,
+  readJson, writeJson, has, pool, parse, MODELS, PROFILE, DEEP_OUT,
   type Story, type FilterScore, type Usage,
 } from "./lib";
 
@@ -115,7 +115,7 @@ ${PROFILE}
 
 type Result = { verdict: Verdict; usage: Usage; ms: number };
 type Row = { id: number; day: string; primary?: Result; confirm?: Result };
-const deep: Record<number, Row> = has("deep.json") ? readJson("deep.json") : {};
+const deep: Record<number, Row> = has(DEEP_OUT) ? readJson(DEEP_OUT) : {};
 
 async function match(model: string, s: Story, f: FilterScore): Promise<Result> {
   const c = content[s.id];
@@ -146,9 +146,9 @@ await pool(candidates, 5, async ({ story, f }) => {
   } catch (e: any) {
     console.error(`skip ${story.id}: ${e.message}`);
   }
-  if (++done % 10 === 0) { writeJson("deep.json", deep); console.log(`${done}/${candidates.length}`); }
+  if (++done % 10 === 0) { writeJson(DEEP_OUT, deep); console.log(`${done}/${candidates.length}`); }
 });
-writeJson("deep.json", deep);
+writeJson(DEEP_OUT, deep);
 
 const rows = Object.values(deep);
 const hs = rows.filter((r) => r.primary?.verdict.verdict === "send").length;

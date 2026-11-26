@@ -4,13 +4,13 @@ Nov 26, 2026 · Status: Draft (single v1 release; decisions still being locked)
 
 ## Overview
 
-HN Scout is a personal agent that reads Hacker News every day and sends you only the 3–5 stories that matter to your own projects, each with a concrete suggestion: an improvement, a weekend project to try, or a short lesson.
+HN Scout is a personal agent that reads Hacker News every day and sends you only the 3–5 stories that matter to your own projects and interests, each with a concrete suggestion: an improvement, a weekend project to try, a short lesson, or a pointer to a story worth reading.
 
 **The problem:** Hacker News publishes hundreds of stories a day. The ones relevant to what you are building get lost, and even when you find one, connecting it to your code is extra work you rarely do.
 
 **The product:** HN Scout builds a profile from your GitHub repos and your stated interests. Each day it filters HN down to stories that match, reads them alongside the relevant repo, and messages you a short digest on Telegram. Your reactions teach it what to send next time.
 
-**Built with:** Vercel's eve agent framework (TypeScript, v1.x, version pinned), a swappable LLM provider layer (OpenAI's `gpt-5.4-nano` via the OpenAI API by default), and free APIs (Hacker News, Algolia, GitHub, Telegram).
+**Built with:** Vercel's eve agent framework (TypeScript, v1.x, version pinned), a swappable LLM provider layer (OpenAI's `gpt-6-luna` via the OpenAI API by default), and free APIs (Hacker News, Algolia, GitHub, Telegram).
 
 ## Goals and non-goals
 
@@ -19,8 +19,8 @@ HN Scout ships as one release, **v1**, delivered as soon as possible. It has to 
 **Goals (v1)**
 
 - Deliver one Telegram digest per day with 3–5 items.
-- Ground every item in a specific repo, file or dependency of yours.
-- Cover three output types: improvement, playground project, TLDR lesson.
+- Ground every item in a specific repo, file or dependency of yours, or in an interest you listed.
+- Cover four output types: improvement, playground project, TLDR lesson, worth reading.
 - Run unattended on free hosting for under $10 a month in model costs.
 - Learn from 👍 / 👎 feedback so picks improve week over week.
 - Send urgent alerts for security advisories (vulnerabilities and malicious packages) in dependencies you use.
@@ -65,7 +65,7 @@ Eight components make up v1. Profile viewing and editing, and GitHub issue draft
 - **Input:** GitHub handle, an interests form (topics to follow, topics to skip, things to learn), and pasted LinkedIn "About" and X bio text.
 - Reads each repo through the GitHub REST API: README, languages, dependency files (manifests such as `package.json`, `pyproject.toml`, `requirements.txt`, `go.mod`, `Cargo.toml`, and their lockfiles; see section 8), last 30 commit messages.
 - Uses a fine-grained read-only token (Contents: read, Metadata: read). The token is required in practice: without one GitHub allows 60 requests an hour, and about 10 repos use that up. The same token also gives access to private repos if you choose to include them.
-- Produces a structured profile: per project a summary, stack, key dependencies with versions, and current focus inferred from recent commits.
+- Produces a structured profile: per project a summary, stack, key dependencies with versions, and current focus inferred from recent commits, plus your interests as you wrote them. Matching uses both: in the matching-funnel prototype (#6), only 2 of 22 Stories the Owner wanted touched a repo, and most were general AI and tech news that a repos-only profile scores at zero.
 - Refreshes weekly, or on demand via a Telegram command.
 - The profile is stored as JSON and readable by you.
 
@@ -73,18 +73,19 @@ Eight components make up v1. Profile viewing and editing, and GitHub issue draft
 
 - Runs once a day. Fetches stories posted since the last successful run (at least 24 h, at most ~30 h) via the Algolia HN search API (`search_by_date`, `tags=story`, `numericFilters` on `created_at_i` and `points`).
 - `tags=story` already includes Show HN and Ask HN, so one query covers top stories, Show HN and Ask HN.
-- Points threshold defaults to 50 (configurable). That yields about 55 stories a day (a 7-day sample in Nov 2026 ranged from 37 to 68).
+- Points threshold defaults to 20 (configurable). That yields about 80 stories a day (55–100 in a 7-day sample, Nov 20–26, 2026). Raising it to 30 or 50 only dropped Stories the Owner wanted, and the cheap filter costs about $0.001 a day at this volume.
 - Skips stories already evaluated in earlier runs (dedupe by HN id), so overlapping windows are harmless.
 - Top comments come from the official HN API: the first 10 ids in a story's `kids` list, which are in ranked display order, fetched one request each. Algolia's items endpoint returns the whole tree in one request, but not in ranked order. It is the fallback.
 
 ### 3. Two-stage matching
 
-1. **Cheap filter:** the filter model scores every story title + URL against the profile in one batched call and keeps the top N, where N is the daily deep-match cap. This is a plain model call inside a tool, not a full agent turn.
-2. **Deep match:** the deep-match model reads the full article and top 10 HN comments for each survivor, together with the most relevant repo's profile entry, and decides whether there is a real, specific link.
-    - **Hard daily cap** on deep matches (default 5, configurable). This is a requirement, not a tuning knob: it bounds spend whichever model is selected. On the default `gpt-5.4-nano` a deep match costs about half a cent, but a larger model (or a long article with high reasoning effort) multiplies that.
+1. **Cheap filter:** the filter model scores every story title + URL against the profile (projects and interests) in one batched call and keeps the top N, where N is the daily deep-match cap. This is a plain model call inside a tool, not a full agent turn.
+2. **Deep match:** the deep-match model reads the full article and top 10 HN comments for each survivor, together with the profile, and decides whether there is a real, specific link to a project or a listed interest.
+    - **Hard daily cap** on deep matches (default 15, configurable). This is a requirement, not a tuning knob: it bounds spend whichever model is selected. On the default `gpt-6-luna` at low reasoning effort a deep match costs about $0.0005 (about 4K tokens in, 200 out), but a larger model (or a long article with high reasoning effort) multiplies that.
     - Each deep match runs as its own step (a deep-matcher subagent call), so no single step approaches Vercel Hobby's 300 s function limit.
     - Items without a specific link are dropped.
-    - Survivors are ranked; the top 3–5 go into the digest. Because items get dropped, a cap of 5 can yield fewer than 3 items on some days.
+    - Stories about the same topic on the same day (e.g. three separate "PostgreSQL 19" posts) become one Item before ranking.
+    - Survivors are ranked by the deep match's confidence; the top 5 go into the digest. In the #6 sample week, a cap of 15 sent 2–7 Items a day and 1 day in 7 came up short of 3.
 
 ### 4. Output types
 
@@ -95,6 +96,7 @@ Each item in the digest is exactly one of these, chosen by the deep-match step:
 | Improvement | what to change, in which repo and file or dependency, and why | must name a repo + file or dependency |
 | Playground project | a weekend-sized idea using the new technology, tied to your interests | must say what you would learn |
 | TLDR lesson | the concept in at most 5 lines | must link the article and the HN thread |
+| Worth reading | why the story matters to an interest you listed, in 2–3 lines | must name the interest it matches; used only when no project link exists |
 
 Urgent alerts are not Digest items. They are separate messages, described in section 8.
 
@@ -155,13 +157,13 @@ The pipeline never calls a model vendor directly. Every model call goes through 
   OPENAI_COMPATIBLE_API_KEY
   ```
 
-  Model ids use the provider's own format (e.g. `gpt-5.4-nano` on the OpenAI API, `openai/gpt-5.4-nano` on AI Gateway). Provider and model are separate variables because some ids contain colons (e.g. OpenRouter's `:free` suffix). Only the selected providers' secrets are required.
+  Model ids use the provider's own format (e.g. `gpt-6-luna` on the OpenAI API, `openai/gpt-6-luna` on AI Gateway). Provider and model are separate variables because some ids contain colons (e.g. OpenRouter's `:free` suffix). Only the selected providers' secrets are required.
 
-- **Defaults:** every slot defaults to `gpt-5.4-nano`, a small model that keeps cost near zero: `gpt-5.4-nano` on the OpenAI API, `openai/gpt-5.4-nano` on AI Gateway. The eval set still checks it, and an Owner who wants more can set a larger model per slot (e.g. `gpt-5.4-mini` for `deepMatch`). The OpenAI-compatible strategy has no built-in defaults, because its base URL can point at any catalog: every slot it serves needs `LLM_<SLOT>_MODEL`. The setup guide lists recommended picks for Nebius and OpenRouter: a model, price and context window for each slot.
+- **Defaults:** every slot defaults to `gpt-6-luna`, a small model that keeps cost near zero: `gpt-6-luna` on the OpenAI API, `openai/gpt-6-luna` on AI Gateway, with reasoning effort `low`. The matching-funnel prototype (#6) picked it over `gpt-5.4-nano`, which sent too few Items to fill a digest (0 of 7 days with 3 or more) and costs twice as much. The eval set still checks it, and an Owner who wants more can set a larger model per slot (e.g. `gpt-5.4-mini` for `deepMatch`). The OpenAI-compatible strategy has no built-in defaults, because its base URL can point at any catalog: every slot it serves needs `LLM_<SLOT>_MODEL`. The setup guide lists recommended picks for Nebius and OpenRouter: a model, price and context window for each slot.
 - **Startup validation:** the app refuses to start if a selected provider's key or base URL is missing, if an OpenAI-compatible slot has no model, or if `deepMatch` or `agent` runs on OpenAI-compatible without `LLM_<SLOT>_CONTEXT_WINDOW`. Those two slots run inside eve's agent loop, and eve fails a turn when the model is not in the Gateway catalog and its context window is unknown.
 - **One interface, two uses:** each strategy provides a plain completion call (used by the cheap filter and other tool-level calls) and the model value that eve's `agent.ts` and subagent `agent.ts` files expect. eve's `model` field takes a Gateway string or any AI SDK language model, and the same value works in a plain AI SDK `generateText` call, so one model value per strategy serves both uses. The OpenAI-compatible strategy uses `@ai-sdk/openai-compatible`.
 - **Capabilities in v1:** each strategy provides the model value, plain completion, structured output (the cheap filter and deep match return JSON) and reasoning effort (passed through best-effort on OpenAI-compatible). Prompt caching is whatever eve does automatically inside the agent loop; tool-level calls add no cache markers. The batch API is out of v1; its capability flag stays in the interface so it can be added later.
-- **Pricing:** a built-in table holds per-million-token prices for `gpt-5.4-nano` and `gpt-5.4-mini` under both id formats. Any other model takes `LLM_<SLOT>_PRICE`. Without a known price, startup logs a warning and the Run records the cost as unknown; the daily deep-match cap still bounds spend. Prices feed the per-run cost estimate and the daily cost cap.
+- **Pricing:** a built-in table holds per-million-token prices for `gpt-6-luna`, `gpt-5.6-luna`, `gpt-5.4-nano` and `gpt-5.4-mini` under both id formats. Any other model takes `LLM_<SLOT>_PRICE`. Without a known price, startup logs a warning and the Run records the cost as unknown; the daily deep-match cap still bounds spend. Prices feed the per-run cost estimate and the daily cost cap.
 - **Switching is measured:** changing a provider or model changes output quality, so the eval set runs before a new default is adopted.
 
 ### 8. Urgent alerts
@@ -195,10 +197,10 @@ HN Scout is one eve agent with a daily pipeline, a weekly profile builder, a swa
 
 ```mermaid
 flowchart TD
-    S["Daily schedule (Vercel Schedule, beta)<br/>Hobby: starts within 15 min, no retries"] --> H["HN scout<br/>Algolia: since last run, 50+ points, ~55 stories"]
-    H --> F["Cheap filter · filter model (default gpt-5.4-nano)<br/>one batched call on titles, keeps top N = cap"]
-    F --> D["Deep match · deep-match model (default gpt-5.4-nano)<br/>article + top comments + repo, max 5/day, keeps 3–5"]
-    D --> T["Digest to Telegram (HTML, owner only)<br/>improvement, playground project, TLDR lesson"]
+    S["Daily schedule (Vercel Schedule, beta)<br/>Hobby: starts within 15 min, no retries"] --> H["HN scout<br/>Algolia: since last run, 20+ points, ~80 stories"]
+    H --> F["Cheap filter · filter model (default gpt-6-luna)<br/>one batched call on titles vs projects + interests, keeps top N = cap"]
+    F --> D["Deep match · deep-match model (default gpt-6-luna)<br/>article + top comments + profile, max 15/day, sends top 5"]
+    D --> T["Digest to Telegram (HTML, owner only)<br/>improvement, playground project, TLDR lesson, worth reading"]
     P["Profile builder (weekly)<br/>GitHub repos, READMEs, deps, commits + interests form"] -- writes profile --> DB[("Storage (Upstash Redis)<br/>profile JSON · seen story IDs · runs · feedback")]
     DB -- seen IDs, last run --> H
     DB -- profile --> F
@@ -290,7 +292,7 @@ Every integration is free except the LLM providers.
 
 **LinkedIn and X:** not fetched. LinkedIn's User Agreement forbids scraping, and its self-serve API does not expose the About section. X's API is now pay-per-use with no free tier. You paste your LinkedIn "About" text and a few lines describing your X activity into the profile form once.
 
-**Model access:** the default strategy gives eve the OpenAI API key directly (`import { openai } from "eve/models/openai"`, `OPENAI_API_KEY` as a Vercel env var, explicit model ids such as `gpt-5.4-nano`). eve knows OpenAI's catalog, so no context window needs configuring. Vercel AI Gateway is a selectable strategy, not the default: its free tier offers only some models, and BYOK requires purchased Gateway credits (requests are rejected with a 402 without a positive balance).
+**Model access:** the default strategy gives eve the OpenAI API key directly (`import { openai } from "eve/models/openai"`, `OPENAI_API_KEY` as a Vercel env var, explicit model ids such as `gpt-6-luna`). eve knows OpenAI's catalog, so no context window needs configuring. Vercel AI Gateway is a selectable strategy, not the default: its free tier offers only some models, and BYOK requires purchased Gateway credits (requests are rejected with a 402 without a positive balance).
 
 ## Quality bar and success metrics
 
@@ -298,10 +300,10 @@ v1 succeeds if, after 2 weeks of daily use, at least half of the items are rated
 
 **Quality rules every item must pass before it is sent**
 
-- Names a specific repo, and for improvements a specific file or dependency.
+- Names a specific repo, and for improvements a specific file or dependency; a Worth reading Item names the interest it matches instead.
 - Says something the article actually supports; no invented facts or versions.
 - Is not generic advice ("add tests", "consider caching") that would apply to any project.
-- Has not been sent before, even if the same topic trends again.
+- Has not been sent before, even if the same topic trends again, and does not repeat another Item's topic in the same digest.
 
 **Metrics**
 
@@ -317,7 +319,7 @@ v1 succeeds if, after 2 weeks of daily use, at least half of the items are rated
 
 ## Hosting and cost
 
-Hosting is free on Vercel Hobby. Model costs depend on the selected provider and models; with the default setup (`gpt-5.4-nano` in every slot) they are under $1 a month, and moving deep match to `gpt-5.4-mini` brings them to about $3.
+Hosting is free on Vercel Hobby. Model costs depend on the selected provider and models; with the default setup (`gpt-6-luna` in every slot) they are about $0.30 a month, and moving deep match to `gpt-5.4-mini` brings them to about $2.
 
 **Hosting:** develop locally with `eve dev`, then deploy to the Vercel Hobby plan (free, personal non-commercial use). The bot's usage is far below Hobby's allowances:
 
@@ -331,16 +333,16 @@ Hosting is free on Vercel Hobby. Model costs depend on the selected provider and
 
 Going over a Hobby allowance can pause the deployment, so the daily deep-match cap also protects hosting. Urgent alerts can run every 15 minutes on Hobby, with no external trigger and no Pro plan. Schedules is in beta, so re-check these limits before building. `eve dev` never fires schedules on its own; trigger them locally with `POST /eve/v1/dev/schedules/<name>`.
 
-**Model costs.** These reference figures are for the direct OpenAI API. Assumptions: about 55 stories a day filtered, ~12K tokens in and ~2K out per deep match, and a weekly profile rebuild (a few cents a month on `gpt-5.4-nano`). The default row runs every slot on `gpt-5.4-nano`. Other providers are priced from the built-in table or `LLM_<SLOT>_PRICE`.
+**Model costs.** These reference figures are for the direct OpenAI API. Assumptions, measured in the matching-funnel prototype (#6) at low reasoning effort: about 80 stories a day filtered, ~4K tokens in and ~200 out per deep match (long articles are cut at ~10K tokens), and a weekly profile rebuild (a few cents a month). The default row runs every slot on `gpt-6-luna`. Other providers are priced from the built-in table or `LLM_<SLOT>_PRICE`.
 
 | Setup | Filter model | Deep-match model | Estimated cost / month |
 | --- | --- | --- | --- |
-| Default | gpt-5.4-nano | gpt-5.4-nano, max 5 a day | under $1 |
-| More matches | gpt-5.4-nano | gpt-5.4-nano, 10 a day | about $1.50 |
-| Mini deep match | gpt-5.4-nano | gpt-5.4-mini, max 5 a day | about $3 |
-| Mini, more matches | gpt-5.4-nano | gpt-5.4-mini, 10 a day | about $6 |
+| Default | gpt-6-luna | gpt-6-luna, max 15 a day | about $0.30 |
+| More matches | gpt-6-luna | gpt-6-luna, 30 a day | about $0.55 |
+| Nano | gpt-5.4-nano | gpt-5.4-nano, max 15 a day | about $0.60 |
+| Mini deep match | gpt-6-luna | gpt-5.4-mini, max 15 a day | about $2 |
 
-Prices per million tokens (input / output): `gpt-5.4-nano` $0.20 / $1.25, `gpt-5.4-mini` $0.75 / $4.50. These come from third-party listings and must be checked against OpenAI's pricing page before the built-in table is written. One nano deep match costs about $0.005, one mini deep match about $0.018. The $10 goal holds with room to spare on either model.
+Prices per million tokens (input / cached input / output, standard tier, checked on OpenAI's pricing page on Nov 26, 2026): `gpt-6-luna` $0.10 / $0.01 / $0.50, `gpt-5.6-luna` $0.20 / $0.02 / $1.20, `gpt-5.4-nano` $0.20 / $0.02 / $1.25, `gpt-5.4-mini` $0.75 / $0.075 / $4.50. One `gpt-6-luna` deep match costs about $0.0005, one nano deep match about $0.0011, one mini deep match about $0.005. The $10 goal holds with room to spare on any of them.
 
 What moves these numbers:
 
@@ -348,7 +350,7 @@ What moves these numbers:
 - **Prompt caching:** OpenAI caches repeated prompt prefixes of 1,024+ tokens automatically, and eve sets a cache key per session. Only the profile and rubric prefix (~3K tokens) repeats, which saves under $1 a month here. v1 adds no manual cache settings.
 - **Batch API:** 50% off for a non-urgent daily digest. It needs direct calls outside eve's agent loop, and only some strategies support it. Out of v1; the capability flag stays in the provider interface.
 
-Sources: [OpenAI pricing](https://openai.com/api/pricing/), [Vercel Hobby](https://vercel.com/docs/plans/hobby), [Vercel Schedules limits](https://vercel.com/docs/schedules/limits), [Workflows pricing](https://vercel.com/docs/workflows/pricing), [AI Gateway pricing](https://vercel.com/docs/ai-gateway/pricing).
+Sources: [OpenAI pricing](https://developers.openai.com/api/docs/pricing), [Vercel Hobby](https://vercel.com/docs/plans/hobby), [Vercel Schedules limits](https://vercel.com/docs/schedules/limits), [Workflows pricing](https://vercel.com/docs/workflows/pricing), [AI Gateway pricing](https://vercel.com/docs/ai-gateway/pricing).
 
 ## Milestones and roadmap
 
@@ -369,7 +371,7 @@ The biggest risk is generic, low-value suggestions; the quality rules and the ev
 
 | Risk | Impact | Mitigation |
 | --- | --- | --- |
-| Suggestions are generic or wrong | you stop reading the digest | hard rule: name a repo + file or dependency; eval set; drop items without a specific link |
+| Suggestions are generic or wrong | you stop reading the digest | hard rule: name a repo + file or dependency, or the matched interest; eval set; drop items without a specific link |
 | eve changes between versions; Vercel Schedules is beta | rework, broken deploys | pin the eve version; keep business logic in plain TypeScript under `agent/lib/` |
 | A scheduled run fails and is not retried | missed digest | window since last successful run + dedupe; `/run` fallback; Run records show gaps |
 | Article pages block fetching or are paywalled | thin deep matches | fall back to title + HN comments; mark the item as "based on discussion" |
@@ -386,8 +388,7 @@ Listed roughly in build order.
 
 - [ ] Which GitHub handle, and which repos count (private, forks, archived, an activity cut-off)?
 - [ ] Digest hour and IANA time zone?
-- [ ] Matching funnel: which points threshold, how many cheap-filter survivors, and what daily deep-match cap reliably fill a 3–5 item digest within budget? Options include cap 5 (fits the budget, some days under 3 items), cap 7 (fills the digest, ~$10+), or a nano first pass over ~15 with a larger model only for the final ~5.
-- [ ] Deep-match settings on `gpt-5.4-nano`: its reasoning effort, the daily cost cap, and what happens when the cap is hit. Decide with the eval set.
+- [ ] Deep-match settings on `gpt-6-luna`: confirm reasoning effort `low` (the only effort run end to end in #6), the daily cost cap, and what happens when the cap is hit. Decide with the eval set.
 - [ ] Run reliability: how v1 reaches ≥ 95% delivered days when failed schedule runs are not retried (a watchdog on the 15-min schedule?), how a run is made idempotent, and what `/run` does when today's digest was already sent.
 - [ ] Profile input and editing: how interests, skip topics and pasted LinkedIn/X text get in, how you view and correct the inferred profile, and how manual edits survive the weekly rebuild.
 - [ ] Feedback learning: what 👍, 👎 and "more like this" each mean, how reactions shape later picks, how many are used, whether old feedback decays, and how to tell learning is working.
@@ -398,9 +399,10 @@ Listed roughly in build order.
 **Resolved**
 
 - [x] Which storage? Upstash Redis: eve has no built-in cross-run store, Upstash has an eve adapter, and the free tier fits. Neon if SQL is needed later.
+- [x] Matching funnel? Points threshold 20 (~80 stories a day), the cheap filter keeps the top 15, deep match sends the best 5, about $0.30 a month on `gpt-6-luna`. Matching uses stated interests as well as repos, interest-only Stories become Worth reading Items, and same-topic Stories are merged. Precision against the Owner's labels was about 30%, so re-run the funnel once real interests are entered. See #6.
 - [x] How does eve store state between runs? It doesn't: `defineState` lasts one session and each schedule run is a new session. Cross-run state goes in our own store.
 - [x] Does eve's Telegram channel support inline buttons? Only for tool approvals and questions; feedback buttons are custom code via `reply_markup` + `onCallbackQuery`, inside the channel file (no separate webhook).
 - [x] Which LLM provider strategies ship? Direct OpenAI (default), Vercel AI Gateway, and one generic OpenAI-compatible strategy covering Nebius AI Studio and OpenRouter. Direct Anthropic was dropped: the Owner has an OpenAI key, not an Anthropic one, and Claude stays reachable through Gateway or OpenRouter.
-- [x] Provider config and defaults? Four model slots (`filter`, `deepMatch`, `profile`, `agent`) set by env vars: `LLM_PROVIDER` plus per-slot `LLM_<SLOT>_PROVIDER` / `_MODEL` / `_PRICE` / `_CONTEXT_WINDOW`. Every slot defaults to `gpt-5.4-nano` on OpenAI and Gateway; OpenAI-compatible needs an explicit model per slot. See section 7.
+- [x] Provider config and defaults? Four model slots (`filter`, `deepMatch`, `profile`, `agent`) set by env vars: `LLM_PROVIDER` plus per-slot `LLM_<SLOT>_PROVIDER` / `_MODEL` / `_PRICE` / `_CONTEXT_WINDOW`. Every slot defaults to `gpt-6-luna` on OpenAI and Gateway (changed from `gpt-5.4-nano` after #6); OpenAI-compatible needs an explicit model per slot. See section 7.
 - [x] Urgent alerts: what triggers one, at what cadence and severity threshold, how they dedupe, and what they contain? OSV Advisories only, checked on every 15-minute tick; HIGH, CRITICAL, malware and unknown severity; one templated message per Advisory, deduped by (canonical id, repo). See section 8.
 - [x] Which advisory source feeds urgent alerts? OSV.dev as primary (batched queries, no auth, ~40 ecosystems), the GitHub Advisory Database as fallback. Advisory feeds do not cover breaking changes; those need semver-major detection from package registry metadata.
