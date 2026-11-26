@@ -1,0 +1,23 @@
+{
+  "name": "hn-scout",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "packageManager": "bun@1.4.3",
+  "engines": {
+    "node": ">=26",
+    "bun": ">=1.4.3"
+  },
+  "scripts": {
+    "lint": "biome check --error-on-warnings .",
+    "format": "biome format --write .",
+    "fix": "biome check --write .",
+    "typecheck": "git ls-files --cached --others --exclude-standard -- '*.ts' ':!prototypes' | grep -q . || { echo 'no TypeScript yet, skipping'; exit 0; }; tsc",
+    "test": "bun test --pass-with-no-tests"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9",
+    "@types/bun": "1.4.5",
+    "typescript": "7.0.2"
+  }
+}
