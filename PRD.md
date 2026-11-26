@@ -113,8 +113,18 @@ Urgent alerts are not Digest items. They are separate messages, described in sec
 
 - Inline buttons per item: 👍, 👎, "more like this", and for improvements "create issue".
 - The buttons are custom: sent with `reply_markup` and handled in the channel's `onCallbackQuery` hook. eve's built-in buttons cover only tool approvals and questions. `callback_data` is limited to 64 bytes, so encode it compactly (e.g. `up:<hnId>`).
-- Reactions are stored and fed into the matching prompt as examples of what you like and dislike.
 - "Create issue" drafts a GitHub issue and creates it only after you tap approve.
+- **What each button means.** 👍 = a good, useful Item (the whole Item, not just its topic). 👎 = it should not have been sent; the buttons then swap to an optional one-tap reason row: off-topic · too generic · wrong · already knew. More like this = 👍 plus "more on this subject". Each Item keeps one Reaction and the latest tap wins. A "create issue" tap on an Item with no Reaction records 👍 (it never overwrites one you set). No tap teaches nothing. Urgent alerts get no Reactions.
+- **How Reactions shape picks.** Recent Reactions go into the prompts as Feedback examples; the Profile is never changed by feedback ([ADR 0001](docs/adr/0001-learning-through-feedback-examples-only.md)).
+
+  | Stage | Examples | Picked by | Fed by |
+  | --- | --- | --- | --- |
+  | Cheap filter | up to 20: title, Reaction, 👎 reason (~400 tokens, once a day) | every More like this first, then most recent; 👍 and 👎 balanced within 2:1 | 👍, More like this, bare 👎, off-topic, already knew |
+  | Deep match | up to 6: title, Output type, repo or interest, "why you" line, Reaction, reason (~500 tokens per deep match) | most recent, at least 2 positive and 2 negative when available; one block shared by every deep match in a Run (the repo is not known before the match, and a shared prefix is cacheable) | 👍, More like this, bare 👎, too generic, wrong |
+
+  Example counts are constants tuned against the eval set. Only Reactions from the last 90 days are used; older ones stay stored for metrics. With no recent Reactions the block is left out and nothing is seeded. The weekly Profile rebuild ignores feedback.
+- **Is it working?** Monday's Digest ends with one line: last week's Useful rate and 👎 reason counts (e.g. "Last week: 4 of 6 rated Items useful · 👎: 1 off-topic, 1 too generic"). Off-topic and already knew point at the Cheap filter; too generic and wrong point at the Deep match.
+- **Article snapshots.** When an Item gets a Reaction, the article text and top comments the deep match read are saved, so the eval set's rolling slice can replay it. Kept 90 days, at most the 200 newest (~10 MB).
 
 ### 7. LLM provider layer
 
@@ -265,9 +275,10 @@ hn-scout/
 | Seen story | HN id, title, URL, evaluated at, verdict (sent / skipped), output type | daily run |
 | Digest | date, item HN ids, sent at | daily run |
 | Run | started at, finished at, status, stories fetched, deep matches used, provider + model per slot, estimated cost | daily run |
-| Feedback | HN id, reaction, created at | Telegram buttons |
 | Watched dependency | repo, ecosystem, package name, version, source file | profile builder |
 | Alert record | canonical Advisory id, aliases, repo, sent or suppressed, Telegram message id, at | alert check |
+| Feedback | HN id, Story title + URL, Output type, repo or interest, "why you" line, reaction (up / down / more), 👎 reason, Run id, Profile updated at, created at, updated at | Telegram buttons (incl. create issue) |
+| Article snapshot | HN id, article text, top comments, saved at (only for Items with a Reaction; 90 days, max 200) | daily run, on first Reaction |
 
 ## Data sources and integrations
 
@@ -309,13 +320,18 @@ v1 succeeds if, after 2 weeks of daily use, at least half of the items are rated
 
 | Metric | Target after 2 weeks | Measured by |
 | --- | --- | --- |
-| Useful rate | ≥ 50% of items 👍 | 👍 / 👎 feedback buttons |
+| Useful rate | ≥ 50% of rated Items 👍 or More like this, and weeks 3–4 above weeks 1–2 | feedback buttons; shown weekly in Monday's Digest |
 | Actions taken | ≥ 1 a week | issues created through the "create issue" button (a lower bound: fixes and projects done outside the bot are not counted) |
 | Digest read rate | ≥ 5 of 7 days | days with any button tap (Telegram does not give bots read receipts) |
 | Run reliability | ≥ 95% of days delivered | Run records in storage |
 | Model cost | ≤ $10 a month | per-run cost estimate from token counts and provider prices, checked against the provider's usage dashboard |
 
-**Evaluation:** keep a small eval set of ~20 real HN stories paired with your profile and the expected verdict (send / skip, which type), written as a dataset in `evals/matching.eval.ts`. Run it with `eve eval` after every prompt change and before switching LLM provider or model, so tuning is measured rather than guessed. eve's LLM-judged assertions call a judge model (the `deepMatch` slot's provider and model), which adds a small cost per run.
+**Evaluation:** run the eval set with `eve eval` after every prompt change and before switching LLM provider or model, so tuning is measured rather than guessed. It has two parts, scored separately:
+
+- **Frozen core (the gate):** ~20 real HN stories labelled by hand before launch, with a checked-in Profile fixture and the expected verdict (send / skip, which Output type), in `evals/matching.eval.ts`. It changes only when you promote a case by PR; an export script turns reacted Items into candidate cases to choose from. Reactions cannot replace it: they exist only for sent Stories, so they never catch under-sending.
+- **Rolling slice (a trend):** rebuilt on every eval run from reacted Items whose article snapshot still exists, against the current Profile. 👍 and More like this expect `send` with the same Output type; too generic and wrong expect `skip`; off-topic, already knew and a bare 👎 are left out.
+
+Assertions are deterministic where possible: verdict, Output type, the Item names a Profile project (or, for Worth reading, a listed interest), improvements name a file or a dependency from that repo's Profile entry, TLDR has at most 5 lines and both links. Two are LLM-judged by the `deepMatch` slot's model (a small cost per run): every claim is supported by the article, and the suggestion is not generic advice. The core runs with a fixed, checked-in set of Feedback examples (no eval Story may appear in it), plus a second pass with no examples, to show whether feedback helps.
 
 ## Hosting and cost
 
@@ -391,9 +407,7 @@ Listed roughly in build order.
 - [ ] Deep-match settings on `gpt-6-luna`: confirm reasoning effort `low` (the only effort run end to end in #6), the daily cost cap, and what happens when the cap is hit. Decide with the eval set.
 - [ ] Run reliability: how v1 reaches ≥ 95% delivered days when failed schedule runs are not retried (a watchdog on the 15-min schedule?), how a run is made idempotent, and what `/run` does when today's digest was already sent.
 - [ ] Profile input and editing: how interests, skip topics and pasted LinkedIn/X text get in, how you view and correct the inferred profile, and how manual edits survive the weekly rebuild.
-- [ ] Feedback learning: what 👍, 👎 and "more like this" each mean, how reactions shape later picks, how many are used, whether old feedback decays, and how to tell learning is working.
 - [ ] GitHub issue drafting: what goes into the draft, how it is approved or edited in Telegram, and which repo it lands in.
-- [ ] Eval set: can real 👍 / 👎 reactions seed or replace the hand-labelled ~20-story set, and which assertions are LLM-judged?
 - [ ] Setup guide: the full env var list, and recommended picks (model, price, context window per slot) for Nebius and OpenRouter on the OpenAI-compatible strategy.
 
 **Resolved**
@@ -405,4 +419,6 @@ Listed roughly in build order.
 - [x] Which LLM provider strategies ship? Direct OpenAI (default), Vercel AI Gateway, and one generic OpenAI-compatible strategy covering Nebius AI Studio and OpenRouter. Direct Anthropic was dropped: the Owner has an OpenAI key, not an Anthropic one, and Claude stays reachable through Gateway or OpenRouter.
 - [x] Provider config and defaults? Four model slots (`filter`, `deepMatch`, `profile`, `agent`) set by env vars: `LLM_PROVIDER` plus per-slot `LLM_<SLOT>_PROVIDER` / `_MODEL` / `_PRICE` / `_CONTEXT_WINDOW`. Every slot defaults to `gpt-6-luna` on OpenAI and Gateway (changed from `gpt-5.4-nano` after #6); OpenAI-compatible needs an explicit model per slot. See section 7.
 - [x] Urgent alerts: what triggers one, at what cadence and severity threshold, how they dedupe, and what they contain? OSV Advisories only, checked on every 15-minute tick; HIGH, CRITICAL, malware and unknown severity; one templated message per Advisory, deduped by (canonical id, repo). See section 8.
+- [x] Feedback learning? 👍 = useful Item, 👎 = shouldn't have been sent (optional reason), More like this = 👍 plus more on the subject; recent Reactions become Feedback examples in the Cheap filter (≤ 20) and Deep match (≤ 6), 90-day window, Profile untouched; judged by the weekly Useful rate. See section 6.
+- [x] Eval set? A hand-labelled frozen core stays the gate; Reactions feed a separately scored rolling slice and candidate cases you promote by PR; only "supported by the article" and "not generic" are LLM-judged. See Quality bar.
 - [x] Which advisory source feeds urgent alerts? OSV.dev as primary (batched queries, no auth, ~40 ecosystems), the GitHub Advisory Database as fallback. Advisory feeds do not cover breaking changes; those need semver-major detection from package registry metadata.

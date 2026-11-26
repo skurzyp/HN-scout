@@ -69,3 +69,21 @@ _Avoid_: Package, dep, inventory
 **Run**:
 One execution of the daily pipeline, from fetching Stories to sending (or failing to send) the Digest.
 _Avoid_: Job, execution, batch
+
+### Learning
+
+**Reaction**:
+The Owner's current verdict on one Item, set by tapping its button: 👍 (a good, useful pick), 👎 (should not have been sent, optionally with a reason: off-topic, too generic, wrong, already knew), or More like this (a good pick, and more on that subject wanted). An Item has at most one Reaction and the latest tap wins; an Item nobody tapped has none. Urgent alerts do not get Reactions.
+_Avoid_: Rating, vote, like
+
+**Feedback example**:
+A recent Reaction, with its Story and the Item's reason, shown to the Cheap filter or the Deep match as an example of what the Owner does and does not want sent.
+_Avoid_: Training data, few-shot, preference
+
+**Useful rate**:
+The share of Items with a Reaction that got 👍 or More like this, counted per week; the measure of whether learning works.
+_Avoid_: Hit rate, accuracy, satisfaction
+
+**Eval set**:
+Stories with the verdict and Output type they should get, used to score matching before a prompt or model change: a frozen core labelled by hand, plus a rolling slice rebuilt from recent Reactions and scored separately.
+_Avoid_: Test set, benchmark, golden set
