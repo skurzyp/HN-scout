@@ -36,20 +36,26 @@ export type Story = {
 
 export type FilterScore = { id: number; score: number; project: string };
 
-// gpt-5.4-nano everywhere (the v1 default). Override per stage in .env (FILTER_MODEL, DEEP_MODEL).
-// CONFIRM_MODEL (e.g. gpt-5.4-mini) turns on an optional second pass over nano's sends, for comparison.
+// gpt-6-luna everywhere (the v1 default since #6; gpt-5.4-nano sent too little to fill a digest).
+// Override per stage in .env (FILTER_MODEL, DEEP_MODEL). CONFIRM_MODEL (e.g. gpt-5.4-mini) turns on an
+// optional second pass over the first pass's sends, for comparison.
 export const MODELS = {
-  filter: process.env.FILTER_MODEL ?? "gpt-5.4-nano",
-  deep: process.env.DEEP_MODEL ?? "gpt-5.4-nano",
+  filter: process.env.FILTER_MODEL ?? "gpt-6-luna",
+  deep: process.env.DEEP_MODEL ?? "gpt-6-luna",
   confirm: process.env.CONFIRM_MODEL || null,
 };
 export const EFFORT = (process.env.EFFORT ?? "low") as ReasoningEffort;
+// Deep-match results file, so runs at different efforts/prompts can sit side by side.
+export const DEEP_OUT = process.env.DEEP_OUT ?? "deep.json";
 
-// USD per 1M tokens. Third-party figures, not yet checked against openai.com/api/pricing.
+// USD per 1M tokens, standard tier, checked against developers.openai.com/api/docs/pricing on 2026-11-26
+// (cached input: 5.4-nano $0.02, 5.4-mini $0.075, 5.6-luna $0.02, 6-luna $0.01).
 // Cached-input discount is ignored, so costs are an upper bound.
 export const PRICES: Record<string, { in: number; out: number }> = {
   "gpt-5.4-nano": { in: 0.2, out: 1.25 },
   "gpt-5.4-mini": { in: 0.75, out: 4.5 },
+  "gpt-5.6-luna": { in: 0.2, out: 1.2 },
+  "gpt-6-luna": { in: 0.1, out: 0.5 },
 };
 
 export type Usage = { model: string; input: number; cached: number; output: number };

@@ -1,7 +1,7 @@
 // PROTOTYPE, throwaway. Turn filter + deep match + labels into the funnel numbers for #6.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { readJson, has, cost, MODELS, EFFORT, type Story, type FilterScore, type Usage } from "./lib";
+import { readJson, has, cost, MODELS, EFFORT, DEEP_OUT, type Story, type FilterScore, type Usage } from "./lib";
 
 const THRESHOLDS = [20, 30, 50];
 const CAPS = [5, 7, 10, 15];
@@ -10,7 +10,7 @@ const stories = readJson<Story[]>("stories.json");
 const byId = new Map(stories.map((s) => [s.id, s]));
 const filter = readJson<Record<string, { scores: FilterScore[]; usage: Usage }>>("filter.json");
 type Res = { verdict: { verdict: string; output_type: string; project: string }; usage: Usage };
-const deep = readJson<Record<number, { primary?: Res; confirm?: Res }>>("deep.json");
+const deep = readJson<Record<number, { primary?: Res; confirm?: Res }>>(DEEP_OUT);
 const content = readJson<Record<number, { status: string }>>("content.json");
 
 const labelPath = [ "data/labels.json", `${homedir()}/Downloads/labels.json` ].find(existsSync);

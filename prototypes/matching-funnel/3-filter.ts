@@ -44,4 +44,5 @@ for (const day of days) {
       `${usage.input} in / ${usage.output} out tokens`,
   );
 }
-writeJson("filter.json", results);
+// FILTER_OUT lets another model's filter run sit beside filter.json (which 4-deep reads).
+writeJson(process.env.FILTER_OUT ?? "filter.json", results);
