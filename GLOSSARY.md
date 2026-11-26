@@ -31,7 +31,7 @@ _Avoid_: Analysis, scoring, evaluation
 ### Models
 
 **Provider**:
-The service HN Scout sends its model calls to: Anthropic directly, Vercel AI Gateway, or an OpenAI-compatible endpoint.
+The service HN Scout sends its model calls to: OpenAI directly, Vercel AI Gateway, or an OpenAI-compatible endpoint.
 _Avoid_: Vendor, backend, LLM host
 
 **Model slot**:
