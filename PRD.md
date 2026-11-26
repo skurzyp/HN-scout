@@ -115,7 +115,7 @@ Urgent alerts are not Digest items. They are separate messages, described in sec
 - The buttons are custom: sent with `reply_markup` and handled in the channel's `onCallbackQuery` hook. eve's built-in buttons cover only tool approvals and questions. `callback_data` is limited to 64 bytes, so encode it compactly (e.g. `up:<hnId>`).
 - "Create issue" drafts a GitHub issue and creates it only after you tap approve.
 - **What each button means.** 👍 = a good, useful Item (the whole Item, not just its topic). 👎 = it should not have been sent; the buttons then swap to an optional one-tap reason row: off-topic · too generic · wrong · already knew. More like this = 👍 plus "more on this subject". Each Item keeps one Reaction and the latest tap wins. A "create issue" tap on an Item with no Reaction records 👍 (it never overwrites one you set). No tap teaches nothing. Urgent alerts get no Reactions.
-- **How Reactions shape picks.** Recent Reactions go into the prompts as Feedback examples; the Profile is never changed by feedback ([ADR 0001](docs/adr/0001-learning-through-feedback-examples-only.md)).
+- **How Reactions shape picks.** Recent Reactions go into the prompts as Feedback examples; the Profile is never changed by feedback ([ADR 0004](docs/adr/0004-learning-through-feedback-examples-only.md)).
 
   | Stage | Examples | Picked by | Fed by |
   | --- | --- | --- | --- |
