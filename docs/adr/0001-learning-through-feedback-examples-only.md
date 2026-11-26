@@ -1,0 +1,3 @@
+# Learning works through Feedback examples only, never by rewriting the Profile
+
+HN Scout learns from Reactions by showing recent ones (last 90 days) to the Cheap filter and the Deep match as Feedback examples. It never turns them into Profile weights, topic boosts or new interests. This is the simplest option to start with: examples are easy to inspect and switch off, and they stay apart from the Profile, which the weekly rebuild and the Owner's manual edits (#14) already change. Writing feedback into the Profile would mix learned changes with inferred and hand-edited ones so they could no longer be told apart. The costs are a few hundred extra tokens per model call and no memory of tastes older than 90 days. Revisit if the weekly Useful rate stops improving.
