@@ -55,19 +55,43 @@ All stories ship in v1.
 | 9 | be alerted right away about a vulnerability in a dependency I use | I patch before it bites |
 | 10 | approve turning an improvement into a GitHub issue | good ideas land in my backlog with one tap |
 | 11 | view and edit the profile the bot inferred | wrong guesses about me get fixed |
+| 12 | change my digest time, time zone, repo selection and alert threshold from Telegram | I adjust the bot without a redeploy |
 
 ## Functional requirements
 
-Eight components make up v1. Profile viewing and editing, and GitHub issue drafting are in scope; their detailed designs are still open (see Open questions).
+Eight components make up v1. GitHub issue drafting is in scope; its detailed design is still open (see Open questions).
 
 ### 1. Profile builder
 
-- **Input:** GitHub handle, an interests form (topics to follow, topics to skip, things to learn), and pasted LinkedIn "About" and X bio text.
+- **Input:** the GitHub handle (setup config), the selected repos (Runtime settings, see section 5), and the Stated part the Owner writes in Telegram (below).
 - Reads each repo through the GitHub REST API: README, languages, dependency files (manifests such as `package.json`, `pyproject.toml`, `requirements.txt`, `go.mod`, `Cargo.toml`, and their lockfiles; see section 8), last 30 commit messages.
 - Uses a fine-grained read-only token (Contents: read, Metadata: read). The token is required in practice: without one GitHub allows 60 requests an hour, and about 10 repos use that up. The same token also gives access to private repos if you choose to include them.
-- Produces a structured profile: per project a summary, stack, key dependencies with versions, and current focus inferred from recent commits, plus your interests as you wrote them. Matching uses both: in the matching-funnel prototype (#6), only 2 of 22 Stories the Owner wanted touched a repo, and most were general AI and tech news that a repos-only profile scores at zero.
-- Refreshes weekly, or on demand via a Telegram command.
+- Produces a structured profile: per project a summary, stack, key dependencies with versions, and current focus inferred from recent commits (the **Inferred part**), plus your Stated part as you wrote it. Matching uses both: in the matching-funnel prototype (#6), only 2 of 22 Stories the Owner wanted touched a repo, and most were general AI and tech news that a repos-only profile scores at zero.
+- Refreshes weekly, on demand via `/refresh`, and straight after an applied change to a repo selection setting (`repos`, `activeWithinMonths`, `includeForks`, `exclude`), so the Profile and Watched dependencies follow the new selection at once.
 - The profile is stored as JSON and readable by you.
+
+**Profile shape.** Three layers, each with one owner:
+
+| Layer | Contents | Owned by | Changed by |
+| --- | --- | --- | --- |
+| Stated part | Interests (subjects to follow), Skip topics, Things to learn: free text in your words, max 1,500 characters each | you | Proposed changes only |
+| Inferred part | per project: summary, stack, dependencies, current focus | Profile builder | every rebuild, replaced in full |
+| Corrections | your replacement for one inferred field (summary, stack or current focus) of one project | you | Proposed changes only |
+
+- **Corrections win.** Matching sees a project's Corrections in place of the inferred values. The rebuild never reads or touches them ([ADR 0003](docs/adr/0003-corrections-are-a-separate-layer-over-the-inferred-profile.md)). Dependencies cannot be corrected: they come from manifests and drive Urgent alerts, so a repo that should not count goes in `exclude` instead.
+- **Stale Corrections.** Each Correction keeps the inferred value it replaced. If a rebuild infers a different value, you get one Proposed change ("cli-tool focus: your correction 'X', newly inferred 'Y'") with Keep mine / Use inferred. If the inferred value is unchanged, nothing is sent.
+- **Repos that leave.** Corrections of a repo that leaves the selection go dormant (kept, hidden) and come back if it returns. A deleted repo's Corrections are removed at the next rebuild.
+- **No hand-added projects.** Projects come only from selected GitHub repos. Work elsewhere (private repos are out of v1) goes into Interests.
+- **Skip topics** rule out interest-level sends: the Cheap filter scores skipped subjects down, and the Deep match makes no Worth reading or Playground project Item about them. A specific project link (an Improvement naming the repo and dependency) still gets through.
+- **Size.** The Stated part goes into every Cheap filter call and Deep match. The 1,500-character cap per field keeps it to about 1,200 tokens at most. A change that would go over comes back from the agent condensed, shown in full, never cut off silently.
+- **LinkedIn and X text** is pasted into the chat, never fetched. The agent reads it once and replies with a Proposed change adding to Interests and Things to learn. The raw text is not stored. Pasting again later makes another Proposed change.
+- **Feedback never edits the Profile** ([ADR 0004](docs/adr/0004-learning-through-feedback-examples-only.md)).
+
+**Viewing and editing.** Everything happens in the Telegram chat (section 5):
+
+- `/profile` sends one message: the three Stated fields in full, then one line per project (`name · stack · current focus`, ✏️ on corrected fields) and an inline button per project that opens its detail (summary, stack, top dependencies, focus, which fields are corrected). Messages over 4,096 characters are split.
+- To change anything, you write to the bot in plain words ("stop sending me crypto stuff", "my-app is a hobby game, not a fintech tool"). The `agent` Model slot turns that into a Proposed change. Its tools can only propose; only the Apply button writes.
+- **Change log.** Every applied Proposed change is logged (kind, before, after, applied at; newest 50). There is no `/undo`: "undo that" or "put my interests back" makes the agent build the reverse Proposed change from the log.
 
 ### 2. HN scout
 
@@ -107,7 +131,28 @@ Urgent alerts are not Digest items. They are separate messages, described in sec
 - Format: a header line, then per item its type, title, a 2–4 line body, "why you" line, article link and HN link.
 - Sent with `parse_mode: HTML`. eve's channel sends plain text by default, so the digest uses its own `sendMessage` body. Telegram's limit is 4096 characters; a 5-item digest is about 2.5K.
 - Hard cap of 5 items. A day with no good match sends a one-line "nothing today" note.
-- Commands: `/profile` (show profile), `/refresh` (rebuild profile), `/run` (run the digest now). eve has no command registry for private chats, so the channel's `onMessage` handler routes them. They are also registered with BotFather `/setcommands` for the menu. `/run` calls the same digest function (`agent/lib/digest.ts`) as the schedule.
+- Commands: `/start` (onboarding, below; once a Profile exists it shows `/profile`), `/profile` (show profile), `/settings` (show Runtime settings), `/refresh` (rebuild profile), `/run` (run the digest now). eve has no command registry for private chats, so the channel's `onMessage` handler routes them. They are also registered with BotFather `/setcommands` for the menu. `/run` calls the same digest function (`agent/lib/digest.ts`) as the schedule.
+- **Conversation.** Any other message from you goes to the `agent` Model slot. It handles Profile and Runtime settings edits, questions about the Profile, settings and recent Digests ("why did you send the Postgres one?"), and GitHub issue drafts. It answers unrelated chat with one line saying what it is for, and never starts a Run or rebuild by itself: `/run` and `/refresh` stay explicit. When the daily cost cap is reached it replies with a fixed line; commands and buttons keep working.
+- **Proposed change.** The one way the bot changes anything on your behalf, reused by GitHub issue drafts:
+  - One message shows before → after for each field it touches, with ✅ Apply · ✏️ Change · ✖️ Cancel. `callback_data` carries its id.
+  - ✏️ Change: you reply in text and the agent edits the same message in place.
+  - Values are validated before Apply is offered: an IANA time zone, `HH:MM`, a repo that exists among the handle's public repos, a severity from the allowed set, the 1,500-character cap.
+  - Apply first checks that every "before" value is still current. If one changed meanwhile (say a rebuild ran), it shows a fresh Proposed change instead of writing over it.
+  - It expires after 24 h; a newer one of the same kind replaces an open one. Tapping an expired one answers "expired, ask again".
+- **Runtime settings.** Stored in Upstash; each one takes its default from env until you set it. `/settings` lists each value and whether it is the default or set by you. You change them by asking the agent (a Proposed change); "reset X" removes your value so the default applies again.
+
+  | Setting | Default (env) | Takes effect |
+  | --- | --- | --- |
+  | digest time | `07:00` | next tick |
+  | time zone (IANA) | none, required at setup | next tick |
+  | `repos` | `all` (or an explicit list) | rebuild starts on Apply |
+  | `activeWithinMonths` | `12` (only with `all`) | rebuild starts on Apply |
+  | `includeForks` | `false` | rebuild starts on Apply |
+  | `exclude` | empty | rebuild starts on Apply |
+  | `alertMinSeverity` | `high` | next tick |
+
+  Model selection, effort and the daily cost cap are setup config, not Runtime settings (see section 7 and Hosting and cost).
+- **Onboarding.** Telegram does not let a bot write first, so nothing happens until you send `/start`. With no Profile yet, `/start` replies "building your profile from N repos…", runs the first build, sends `/profile`, then asks for Interests, Skip topics and Things to learn and offers the optional LinkedIn/X paste. Until the first build finishes, ticks skip the Digest; the Urgent alert baseline scan runs as soon as the build has produced Watched dependencies. Digests start at the next digest time after the build, even with an empty Stated part. While Interests are empty, each Digest ends with a one-line nudge to add them.
 - **Access:** the bot answers only your Telegram user id (allowlist in `onMessage`) and ignores everyone else. eve's default answers any private message, which would let anyone who finds the bot spend your model budget.
 
 ### 6. Feedback
@@ -225,7 +270,7 @@ flowchart TD
     H --> F["Cheap filter · filter model (default gpt-6-luna)<br/>one batched call on titles vs projects + interests, keeps top N = cap"]
     F --> D["Deep match · deep-match model (default gpt-6-luna)<br/>article + top comments + profile, max 15/day, sends top 5"]
     D --> T["Digest to Telegram (HTML, owner only)<br/>improvement, playground project, TLDR lesson, worth reading"]
-    P["Profile builder (weekly)<br/>GitHub repos, READMEs, deps, commits + interests form"] -- writes profile --> DB[("Storage (Upstash Redis)<br/>profile JSON · seen story IDs · runs · feedback")]
+    P["Profile builder (weekly)<br/>GitHub repos, READMEs, deps, commits;<br/>Stated part + Corrections kept apart"] -- writes profile --> DB[("Storage (Upstash Redis)<br/>profile JSON · seen story IDs · runs · feedback")]
     DB -- seen IDs, last run --> H
     DB -- profile --> F
     DB -- profile --> D
@@ -249,6 +294,9 @@ hn-scout/
     instructions.md       # role and quality rules
     lib/
       digest.ts           # daily pipeline, shared by the schedule and /run
+      proposals.ts        # Proposed change: store, validate, apply, expire (reused by issue drafts)
+      settings.ts         # Runtime settings: env defaults + values set in Upstash
+      profile.ts          # merges Stated part, Inferred part and Corrections for matching and /profile
       alerts.ts           # urgent alert check, one step of the 15-min tick
       llm/
         provider.ts       # LlmProvider interface, capabilities, pricing
@@ -261,6 +309,7 @@ hn-scout/
       fetch-article.ts    # article text
       github.ts           # repos, READMEs, deps, commits
       store.ts            # profile, seen stories, runs, feedback
+      propose-change.ts   # the agent's only write path: creates a Proposed change
       send-telegram.ts
     skills/
       matching-rubric.md  # what counts as a specific link
@@ -285,7 +334,12 @@ hn-scout/
 
 | Entity | Key fields | Written by |
 | --- | --- | --- |
-| Profile | GitHub handle, interests, skip topics, projects (repo, summary, stack, dependencies, current focus), updated at | profile builder |
+| Profile: Stated part | Interests, Skip topics, Things to learn (free text, ≤ 1,500 chars each), updated at | Proposed change (Apply) |
+| Profile: Inferred part | GitHub handle, projects (repo, summary, stack, dependencies, current focus), built at | profile builder |
+| Correction | repo, field (summary / stack / current focus), value, inferred value it replaced, dormant flag, created at | Proposed change (Apply); dormant flag and removal by the profile builder |
+| Proposed change | id, kind (stated / correction / setting / correction conflict / issue draft), before, after, Telegram message id, status (open / applied / cancelled / expired / superseded), created at | `agent` tools, profile builder (conflicts); Apply / Cancel buttons |
+| Profile change log | kind, before, after, applied at (newest 50) | Proposed change (Apply) |
+| Runtime settings | digest time, time zone, `repos`, `activeWithinMonths`, `includeForks`, `exclude`, `alertMinSeverity`; only values you set (missing = env default) | Proposed change (Apply) |
 | Seen story | HN id, title, URL, evaluated at, verdict (sent / skipped), output type | daily run |
 | Digest | date, item HN ids, sent at | daily run |
 | Run | started at, finished at, status (incl. `capped`), stories fetched, deep matches used, provider + model per slot, estimated cost | daily run |
@@ -294,6 +348,8 @@ hn-scout/
 | Feedback | HN id, Story title + URL, Output type, repo or interest, "why you" line, reaction (up / down / more), 👎 reason, Run id, Profile updated at, created at, updated at | Telegram buttons (incl. create issue) |
 | Daily spend | date (your time zone), spent in $, calls with unknown cost | every model call, through the provider layer |
 | Article snapshot | HN id, article text, top comments, saved at (only for Items with a Reaction; 90 days, max 200) | daily run, on first Reaction |
+
+Redis keys for the Profile and settings: `profile:stated` and `profile:inferred` (JSON), `profile:corrections` (hash, field `<repo>:<field>`), `profile:log` (list, trimmed to 50), `settings` (hash of values you set), `proposal:<id>` (JSON, 24 h TTL) and `proposal:open:<kind>` (id of the open one per kind).
 
 ## Data sources and integrations
 
@@ -410,7 +466,7 @@ The biggest risk is generic, low-value suggestions; the quality rules and the ev
 | Model costs creep up (reasoning tokens, more matches) | over budget | hard daily deep-match cap; daily Cost cap on all model spend ($0.30 default); low effort setting; per-run cost estimate; usage alerts |
 | Switching LLM provider or model lowers quality | worse picks | run the eval set before changing the default; per-slot selection lets you switch one model slot at a time |
 | Anyone who finds the bot can talk to it | model budget spent by strangers | owner-only allowlist in the Telegram channel |
-| Profile goes stale | irrelevant picks | weekly rebuild; `/refresh` command |
+| Profile goes stale | irrelevant picks | weekly rebuild; `/refresh` command; Corrections; a Proposed change when a rebuild disagrees with a Correction |
 | OSV has no SLA or stated rate limit | missed or late Urgent alerts | GitHub Advisory Database fallback each tick; re-query shape heals missed ticks |
 
 **Open questions**
@@ -420,12 +476,12 @@ Listed roughly in build order.
 - [ ] Which GitHub handle, and which repos count (private, forks, archived, an activity cut-off)?
 - [ ] Digest hour and IANA time zone?
 - [ ] Run reliability: how v1 reaches ≥ 95% delivered days when failed schedule runs are not retried (a watchdog on the 15-min schedule?), how a run is made idempotent, and what `/run` does when today's digest was already sent.
-- [ ] Profile input and editing: how interests, skip topics and pasted LinkedIn/X text get in, how you view and correct the inferred profile, and how manual edits survive the weekly rebuild.
 - [ ] GitHub issue drafting: what goes into the draft, how it is approved or edited in Telegram, and which repo it lands in.
 - [ ] Setup guide: the full env var list, and recommended picks (model, price, context window per slot) for Nebius and OpenRouter on the OpenAI-compatible strategy.
 
 **Resolved**
 
+- [x] Profile input and editing, and Runtime settings over Telegram? Everything goes through the `agent` slot as a Proposed change (before → after, Apply / Change / Cancel); `/profile` and `/settings` are read views. The Stated part is three free-text fields; LinkedIn/X text becomes a Proposed change and is not kept. Corrections are a separate layer that takes precedence over the Inferred part and survives rebuilds ([ADR 0003](docs/adr/0003-corrections-are-a-separate-layer-over-the-inferred-profile.md)); `/start` runs the first build. See sections 1 and 5 and #14.
 - [x] Which storage? Upstash Redis: eve has no built-in cross-run store, Upstash has an eve adapter, and the free tier fits. Neon if SQL is needed later.
 - [x] Deep-match settings on `gpt-6-luna`? Effort `low` in every slot (`LLM_<SLOT>_EFFORT`), compared once against `none` and `medium` on the eval set before launch. A daily Cost cap (`DAILY_COST_CAP_USD`, default $0.30, env) covers all model spend; when it is reached the Digest goes out partial with a footer line and other model calls are refused until midnight. See sections 3 and 7, and #7.
 - [x] Matching funnel? Points threshold 20 (~80 stories a day), the cheap filter keeps the top 15, deep match sends the best 5, about $0.30 a month on `gpt-6-luna`. Matching uses stated interests as well as repos, interest-only Stories become Worth reading Items, and same-topic Stories are merged. Precision against the Owner's labels was about 30%, so re-run the funnel once real interests are entered. See #6.

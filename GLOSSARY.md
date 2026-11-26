@@ -15,8 +15,24 @@ A Hacker News submission (link, Show HN or Ask HN) together with its top comment
 _Avoid_: Post, article, link
 
 **Profile**:
-What HN Scout knows about the Owner: their projects (stack, dependencies, current focus) inferred from GitHub, plus their stated interests, skip topics and things to learn.
+What HN Scout knows about the Owner: the Stated part they wrote, the Inferred part built from their GitHub repos, and their Corrections to it.
 _Avoid_: User model, persona, settings
+
+**Stated part**:
+The part of the Profile the Owner writes and owns, kept in their own words: Interests (subjects to follow), Skip topics (subjects not to be sent) and Things to learn.
+_Avoid_: Interests form, preferences, bio
+
+**Inferred part**:
+The part of the Profile the Profile builder derives from the Owner's repos: per project a summary, stack, dependencies and current focus. Replaced on every rebuild.
+_Avoid_: Auto profile, GitHub data
+
+**Correction**:
+The Owner's replacement for one inferred field of one project, which takes precedence over what the rebuild infers until the Owner removes it.
+_Avoid_: Override, manual edit, pin
+
+**Proposed change**:
+A change the bot shows the Owner as before and after, with buttons to apply, revise or cancel; nothing it describes happens until the Owner applies it.
+_Avoid_: Draft, suggestion, confirmation
 
 ### Matching
 
@@ -69,6 +85,14 @@ A direct dependency of one of the Owner's repos, together with the version that 
 _Avoid_: Package, dep, inventory
 
 ### Operations
+
+**Setup config**:
+What is fixed when a deployment is set up, such as secrets, the GitHub handle and the Owner's Telegram id; changing it takes a redeploy.
+_Avoid_: Settings, env
+
+**Runtime setting**:
+A preference the Owner can change from Telegram without a redeploy, such as the digest time, time zone, repo selection or alert threshold; until set, it takes its default from Setup config.
+_Avoid_: Config, preference, option
 
 **Run**:
 One execution of the daily pipeline, from fetching Stories to sending (or failing to send) the Digest.
