@@ -23,7 +23,7 @@ HN Scout ships as one release, **v1**, delivered as soon as possible. It has to 
 - Cover four output types: improvement, playground project, TLDR lesson, worth reading.
 - Run unattended on free hosting for under $10 a month in model costs.
 - Learn from 👍 / 👎 feedback so picks improve week over week.
-- Send urgent alerts for security issues or breaking changes in dependencies you use.
+- Send urgent alerts for security advisories (vulnerabilities and malicious packages) in dependencies you use.
 - Draft GitHub issues from an improvement, created only after your approval.
 - Keep the LLM provider interchangeable: the pipeline talks to a provider interface, and config selects which provider and model each model slot uses. v1 ships three strategies: direct OpenAI (default), Vercel AI Gateway, and one generic OpenAI-compatible strategy (covers Nebius AI Studio and OpenRouter).
 
@@ -58,12 +58,12 @@ All stories ship in v1.
 
 ## Functional requirements
 
-Seven components make up v1. Urgent alerts, profile viewing and editing, and GitHub issue drafting are in scope; their detailed designs are still open (see Open questions).
+Eight components make up v1. Profile viewing and editing, and GitHub issue drafting are in scope; their detailed designs are still open (see Open questions).
 
 ### 1. Profile builder
 
 - **Input:** GitHub handle, an interests form (topics to follow, topics to skip, things to learn), and pasted LinkedIn "About" and X bio text.
-- Reads each repo through the GitHub REST API: README, languages, dependency files (`package.json`, `requirements.txt`, `go.mod`, etc.), last 30 commit messages.
+- Reads each repo through the GitHub REST API: README, languages, dependency files (manifests such as `package.json`, `pyproject.toml`, `requirements.txt`, `go.mod`, `Cargo.toml`, and their lockfiles; see section 8), last 30 commit messages.
 - Uses a fine-grained read-only token (Contents: read, Metadata: read). The token is required in practice: without one GitHub allows 60 requests an hour, and about 10 repos use that up. The same token also gives access to private repos if you choose to include them.
 - Produces a structured profile: per project a summary, stack, key dependencies with versions, and current focus inferred from recent commits, plus your interests as you wrote them. Matching uses both: in the matching-funnel prototype (#6), only 2 of 22 Stories the Owner wanted touched a repo, and most were general AI and tech news that a repos-only profile scores at zero.
 - Refreshes weekly, or on demand via a Telegram command.
@@ -97,7 +97,8 @@ Each item in the digest is exactly one of these, chosen by the deep-match step:
 | Playground project | a weekend-sized idea using the new technology, tied to your interests | must say what you would learn |
 | TLDR lesson | the concept in at most 5 lines | must link the article and the HN thread |
 | Worth reading | why the story matters to an interest you listed, in 2–3 lines | must name the interest it matches; used only when no project link exists |
-| Urgent alert | vulnerability or breaking change, affected repo, suggested fix | only for a dependency you actually use; sent immediately |
+
+Urgent alerts are not Digest items. They are separate messages, described in section 8.
 
 ### 5. Delivery
 
@@ -136,7 +137,7 @@ The pipeline never calls a model vendor directly. Every model call goes through 
   | `filter` | Cheap filter |
   | `deepMatch` | Deep match; also the judge model for `eve eval` |
   | `profile` | Profile builder |
-  | `agent` | root agent: Telegram conversation, `/profile` edits, issue drafts, Urgent alert wording |
+  | `agent` | root agent: Telegram conversation, `/profile` edits, issue drafts |
 
   eve's compaction model stays at eve's default.
 
@@ -164,6 +165,31 @@ The pipeline never calls a model vendor directly. Every model call goes through 
 - **Capabilities in v1:** each strategy provides the model value, plain completion, structured output (the cheap filter and deep match return JSON) and reasoning effort (passed through best-effort on OpenAI-compatible). Prompt caching is whatever eve does automatically inside the agent loop; tool-level calls add no cache markers. The batch API is out of v1; its capability flag stays in the interface so it can be added later.
 - **Pricing:** a built-in table holds per-million-token prices for `gpt-6-luna`, `gpt-5.6-luna`, `gpt-5.4-nano` and `gpt-5.4-mini` under both id formats. Any other model takes `LLM_<SLOT>_PRICE`. Without a known price, startup logs a warning and the Run records the cost as unknown; the daily deep-match cap still bounds spend. Prices feed the per-run cost estimate and the daily cost cap.
 - **Switching is measured:** changing a provider or model changes output quality, so the eval set runs before a new default is adopted.
+
+### 8. Urgent alerts
+
+An Urgent alert reports an Advisory (a vulnerability or a malicious package) that affects the version of a dependency you actually use. It is its own Telegram message, sent as soon as it is found, and never part of the Digest.
+
+- **Trigger:** security Advisories from OSV.dev only. HN Stories reach you only through the Digest. Breaking changes (new major versions) are not alerted in v1.
+- **Watched dependencies:** the direct dependencies of each selected repo, in npm, PyPI, Go and crates.io. Direct dependencies come from the manifest (`go.mod` lines not marked `// indirect`); the exact version comes from the lockfile (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `poetry.lock`, `uv.lock`, `Cargo.lock`) when there is one, otherwise from the manifest's minimum allowed version. A range that cannot be parsed is skipped. Dependency files are found anywhere in the repo tree, skipping `node_modules/`, `vendor/`, `examples/` and test fixtures. The list is built with the Profile and refreshes with it (weekly and on `/refresh`).
+- **Detection:** the alert check is its own step of the 15-minute tick and runs before the Digest step, so a failure in one never blocks the other. Each tick sends every Watched dependency to OSV `querybatch` (up to 1,000 per call) and compares the returned Advisory ids with those already handled; only new Advisories are fetched in full (`GET /v1/vulns/{id}`). If OSV fails, the GitHub Advisory Database (`GET /advisories?affects=…`, with the public-read token) answers instead. No feed cursor is kept ([ADR 0001](docs/adr/0001-requery-watched-dependencies-each-tick.md)).
+- **Severity:** HIGH and CRITICAL (CVSS ≥ 7.0, or the GHSA severity) alert, and so do malicious packages (`MAL-` ids) and Advisories with no severity (common in the Go and PyPA databases). LOW and MODERATE never alert and appear nowhere else. The threshold is a runtime setting, `alertMinSeverity` (default `high`).
+- **Dedupe:** one message per Advisory, listing every affected repo. Aliases (GHSA, CVE, PYSEC, GO, …) collapse into one canonical id: the GHSA id, else the CVE, else the OSV id. The key is (canonical id, repo) and is kept forever. A repo that becomes affected later gets a follow-up for that repo only. Later changes to an Advisory send nothing, except that a withdrawn Advisory that was already alerted gets a one-line retraction, sent as a reply to the original message.
+- **Check before sending:** the affected repo's dependency file is fetched again (one GitHub request per repo). Repos that no longer use a vulnerable version are dropped and their keys recorded silently; with no repo left, nothing is sent.
+- **Bursts:** the first scan of a newly watched repo, including the first deployment, sends one baseline message listing its existing Advisories, newest first. After that, at most 5 alerts go out per tick; any more fold into one summary message.
+- **Quiet hours:** alerts always go out at once. From 22:00 until the digest time, in your time zone, they are sent with `disable_notification` (silent), except malware and CRITICAL.
+- **No overlap with the Digest:** the Digest has no alert section and is not deduplicated against alerts. A Story about the same vulnerability can still win a Digest slot, because its discussion adds something the alert does not.
+- **Format:** a fixed HTML template, with no model call and no buttons:
+
+  ```
+  🚨 HIGH · lodash 4.17.20 (npm)            ← 🦠 MALWARE for MAL- ids
+  Prototype pollution in zipObjectDeep      ← OSV summary, ≤ 200 characters
+  Repos: my-app (package-lock.json), cli-tool (package.json)
+  Fix: upgrade to ≥ 4.17.21                 ← or "No fixed version yet"
+  GHSA-xxxx · CVE-2021-23337                ← links to osv.dev and the GitHub advisory
+  ```
+
+- **Cost:** no model tokens. About one OSV request and ~5 Upstash commands per tick (about 15K commands a month); GitHub requests only when an alert is about to be sent.
 
 ## System architecture
 
@@ -199,6 +225,7 @@ hn-scout/
     instructions.md       # role and quality rules
     lib/
       digest.ts           # daily pipeline, shared by the schedule and /run
+      alerts.ts           # urgent alert check, one step of the 15-min tick
       llm/
         provider.ts       # LlmProvider interface, capabilities, pricing
         index.ts          # picks the strategy per model slot from config
@@ -213,7 +240,7 @@ hn-scout/
       send-telegram.ts
     skills/
       matching-rubric.md  # what counts as a specific link
-      output-formats.md   # improvement, project, lesson, alert
+      output-formats.md   # improvement, project, lesson
     subagents/
       profile-builder/agent.ts
       deep-matcher/agent.ts
@@ -239,6 +266,8 @@ hn-scout/
 | Digest | date, item HN ids, sent at | daily run |
 | Run | started at, finished at, status, stories fetched, deep matches used, provider + model per slot, estimated cost | daily run |
 | Feedback | HN id, reaction, created at | Telegram buttons |
+| Watched dependency | repo, ecosystem, package name, version, source file | profile builder |
+| Alert record | canonical Advisory id, aliases, repo, sent or suppressed, Telegram message id, at | alert check |
 
 ## Data sources and integrations
 
@@ -249,6 +278,8 @@ Every integration is free except the LLM providers.
 | Algolia HN Search API | stories since the last run, filtered by points | none (10,000 requests / hour / IP) | free |
 | Official HN API (Firebase) | story details and top comments (first 10 `kids`, ranked order) | none (no rate limit stated) | free |
 | Article pages | full text for the deep match | none | free |
+| OSV.dev API | Advisories for Watched dependencies (`querybatch`, `vulns/{id}`) | none (no rate limit stated) | free |
+| GitHub Advisory Database | fallback Advisory source when OSV fails | the same public-read token | free |
 | GitHub REST API | repos, READMEs, dependency files, commits | fine-grained read-only token (Contents: read, Metadata: read); required in practice, unauthenticated limit is 60 requests / hour | free |
 | Telegram Bot API | digest delivery, commands, inline buttons (webhook) | bot token from BotFather | free |
 | Upstash Redis (Vercel Marketplace) | profile, seen stories, runs, feedback | Marketplace integration | free tier |
@@ -349,6 +380,7 @@ The biggest risk is generic, low-value suggestions; the quality rules and the ev
 | Switching LLM provider or model lowers quality | worse picks | run the eval set before changing the default; per-slot selection lets you switch one model slot at a time |
 | Anyone who finds the bot can talk to it | model budget spent by strangers | owner-only allowlist in the Telegram channel |
 | Profile goes stale | irrelevant picks | weekly rebuild; `/refresh` command |
+| OSV has no SLA or stated rate limit | missed or late Urgent alerts | GitHub Advisory Database fallback each tick; re-query shape heals missed ticks |
 
 **Open questions**
 
@@ -360,7 +392,6 @@ Listed roughly in build order.
 - [ ] Run reliability: how v1 reaches ≥ 95% delivered days when failed schedule runs are not retried (a watchdog on the 15-min schedule?), how a run is made idempotent, and what `/run` does when today's digest was already sent.
 - [ ] Profile input and editing: how interests, skip topics and pasted LinkedIn/X text get in, how you view and correct the inferred profile, and how manual edits survive the weekly rebuild.
 - [ ] Feedback learning: what 👍, 👎 and "more like this" each mean, how reactions shape later picks, how many are used, whether old feedback decays, and how to tell learning is working.
-- [ ] Urgent alerts: what triggers one, at what cadence and severity threshold, how alerts dedupe against each other and the digest, and what the message contains.
 - [ ] GitHub issue drafting: what goes into the draft, how it is approved or edited in Telegram, and which repo it lands in.
 - [ ] Eval set: can real 👍 / 👎 reactions seed or replace the hand-labelled ~20-story set, and which assertions are LLM-judged?
 - [ ] Setup guide: the full env var list, and recommended picks (model, price, context window per slot) for Nebius and OpenRouter on the OpenAI-compatible strategy.
@@ -373,4 +404,5 @@ Listed roughly in build order.
 - [x] Does eve's Telegram channel support inline buttons? Only for tool approvals and questions; feedback buttons are custom code via `reply_markup` + `onCallbackQuery`, inside the channel file (no separate webhook).
 - [x] Which LLM provider strategies ship? Direct OpenAI (default), Vercel AI Gateway, and one generic OpenAI-compatible strategy covering Nebius AI Studio and OpenRouter. Direct Anthropic was dropped: the Owner has an OpenAI key, not an Anthropic one, and Claude stays reachable through Gateway or OpenRouter.
 - [x] Provider config and defaults? Four model slots (`filter`, `deepMatch`, `profile`, `agent`) set by env vars: `LLM_PROVIDER` plus per-slot `LLM_<SLOT>_PROVIDER` / `_MODEL` / `_PRICE` / `_CONTEXT_WINDOW`. Every slot defaults to `gpt-6-luna` on OpenAI and Gateway (changed from `gpt-5.4-nano` after #6); OpenAI-compatible needs an explicit model per slot. See section 7.
+- [x] Urgent alerts: what triggers one, at what cadence and severity threshold, how they dedupe, and what they contain? OSV Advisories only, checked on every 15-minute tick; HIGH, CRITICAL, malware and unknown severity; one templated message per Advisory, deduped by (canonical id, repo). See section 8.
 - [x] Which advisory source feeds urgent alerts? OSV.dev as primary (batched queries, no auth, ~40 ecosystems), the GitHub Advisory Database as fallback. Advisory feeds do not cover breaking changes; those need semver-major detection from package registry metadata.
