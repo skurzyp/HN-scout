@@ -81,11 +81,12 @@ Eight components make up v1. Profile viewing and editing, and GitHub issue draft
 
 1. **Cheap filter:** the filter model scores every story title + URL against the profile (projects and interests) in one batched call and keeps the top N, where N is the daily deep-match cap. This is a plain model call inside a tool, not a full agent turn.
 2. **Deep match:** the deep-match model reads the full article and top 10 HN comments for each survivor, together with the profile, and decides whether there is a real, specific link to a project or a listed interest.
-    - **Hard daily cap** on deep matches (default 15, configurable). This is a requirement, not a tuning knob: it bounds spend whichever model is selected. On the default `gpt-6-luna` at low reasoning effort a deep match costs about $0.0005 (about 4K tokens in, 200 out), but a larger model (or a long article with high reasoning effort) multiplies that.
+    - **Hard daily cap** on deep matches (default 15, configurable). This is a requirement, not a tuning knob: it bounds spend whichever model is selected. On the default `gpt-6-luna` at low reasoning effort a deep match costs about $0.0005 (about 4K tokens in, 200 out), but a larger model (or a long article with high reasoning effort) multiplies that. The daily Cost cap (section 7) catches what the count cap cannot.
     - Each deep match runs as its own step (a deep-matcher subagent call), so no single step approaches Vercel Hobby's 300 s function limit.
     - Items without a specific link are dropped.
     - Stories about the same topic on the same day (e.g. three separate "PostgreSQL 19" posts) become one Item before ranking.
     - Survivors are ranked by the deep match's confidence; the top 5 go into the digest. In the #6 sample week, a cap of 15 sent 2–7 Items a day and 1 day in 7 came up short of 3.
+    - **When the Cost cap is reached:** deep matches run in Cheap filter order, so the strongest candidates are matched first. If the cap is reached mid-Run, the remaining deep matches are skipped and the Digest goes out with the Items already found, ranked as usual, plus a footer line ("Daily cost cap ($0.30) reached after 9 of 15 deep matches."). If the cap was already reached before the Run started, the Digest is a one-line note saying so. Either way the Run is recorded as `capped`; there is no separate alert message.
 
 ### 4. Output types
 
@@ -159,7 +160,9 @@ The pipeline never calls a model vendor directly. Every model call goes through 
   LLM_<SLOT>_MODEL=...            # optional on openai/gateway; required on openai-compatible
   LLM_<SLOT>_PRICE=<in>/<out>     # optional, $ per million tokens, for models outside the built-in table
   LLM_<SLOT>_CONTEXT_WINDOW=...   # required for DEEP_MATCH and AGENT on openai-compatible
+  LLM_<SLOT>_EFFORT=...           # optional reasoning effort, passed as is (default: low)
   #   <SLOT> = FILTER | DEEP_MATCH | PROFILE | AGENT
+  DAILY_COST_CAP_USD=0.30         # $ per day across all slots; 0 turns the cap off
 
   OPENAI_API_KEY
   AI_GATEWAY_API_KEY              # only off Vercel; on Vercel, Gateway authenticates with OIDC
@@ -169,11 +172,22 @@ The pipeline never calls a model vendor directly. Every model call goes through 
 
   Model ids use the provider's own format (e.g. `gpt-6-luna` on the OpenAI API, `openai/gpt-6-luna` on AI Gateway). Provider and model are separate variables because some ids contain colons (e.g. OpenRouter's `:free` suffix). Only the selected providers' secrets are required.
 
-- **Defaults:** every slot defaults to `gpt-6-luna`, a small model that keeps cost near zero: `gpt-6-luna` on the OpenAI API, `openai/gpt-6-luna` on AI Gateway, with reasoning effort `low`. The matching-funnel prototype (#6) picked it over `gpt-5.4-nano`, which sent too few Items to fill a digest (0 of 7 days with 3 or more) and costs twice as much. The eval set still checks it, and an Owner who wants more can set a larger model per slot (e.g. `gpt-5.4-mini` for `deepMatch`). The OpenAI-compatible strategy has no built-in defaults, because its base URL can point at any catalog: every slot it serves needs `LLM_<SLOT>_MODEL`. The setup guide lists recommended picks for Nebius and OpenRouter: a model, price and context window for each slot.
+- **Defaults:** every slot defaults to `gpt-6-luna`, a small model that keeps cost near zero: `gpt-6-luna` on the OpenAI API, `openai/gpt-6-luna` on AI Gateway, with reasoning effort `low` (see below). The matching-funnel prototype (#6) picked it over `gpt-5.4-nano`, which sent too few Items to fill a digest (0 of 7 days with 3 or more) and costs twice as much. The eval set still checks it, and an Owner who wants more can set a larger model per slot (e.g. `gpt-5.4-mini` for `deepMatch`). The OpenAI-compatible strategy has no built-in defaults, because its base URL can point at any catalog: every slot it serves needs `LLM_<SLOT>_MODEL`. The setup guide lists recommended picks for Nebius and OpenRouter: a model, price and context window for each slot.
+- **Reasoning effort:** `LLM_<SLOT>_EFFORT` defaults to `low` in every slot and is passed to the model as is (best-effort on OpenAI-compatible). `gpt-6-luna` accepts `none`, `low` and `medium`; only `low` was run end to end in #6 (3–7 sends a day, every day with 3 or more, $0.0005 per Story). Before launch, the eval set's frozen core compares `none`, `low` and `medium` once, and the default changes only if `none` also passes (fewer tokens) or `low` fails (then `medium`). Nothing in v1 waits on that comparison. Effort is setup config like the model, so changing it takes a redeploy.
+- **Cost cap:** `DAILY_COST_CAP_USD` (default `0.30`, `0` turns it off) limits model spend across all four slots in one calendar day in your time zone, so `/run` re-runs, Telegram conversations and Profile rebuilds count as well as the daily Run. Each call's cost (token counts × price) is added to the day's spend record, and a model call is refused before it starts if the day's spend has already reached the cap, so the cap is overshot by at most one call. Calls with an unknown price add nothing (see Pricing). `eve eval` runs happen outside the deployment and do not count. $0.30 is about 30× a normal day (~$0.01) and about 4× a day with `gpt-5.4-mini` for deep match, and it holds a month to about $9, inside the $10 goal. It is setup config, not a runtime setting: it belongs with the model and price choices made at deploy time, and a spending guardrail that can be raised from a chat is weaker. When the cap is reached:
+
+  | What | Behaviour |
+  | --- | --- |
+  | Daily Run | partial Digest with a footer line, or a one-line note if the cap was reached before the Run; Run status `capped` (section 3) |
+  | Telegram conversation | fixed reply, no model call: "Daily cost cap ($0.30) reached; I'll answer again after midnight." `/profile`, feedback buttons and creating an already-approved issue keep working |
+  | Profile rebuild | the current Profile stays; the weekly rebuild moves to the first tick after midnight, `/refresh` gets the fixed reply, and a rebuild cut off by the cap is discarded, not saved half-done |
+  | Urgent alerts | unaffected: they make no model calls |
+
+  No budget is held back for the Digest: the cap resets at midnight, well before the digest time, and the one-line note covers the rare day it is used up first.
 - **Startup validation:** the app refuses to start if a selected provider's key or base URL is missing, if an OpenAI-compatible slot has no model, or if `deepMatch` or `agent` runs on OpenAI-compatible without `LLM_<SLOT>_CONTEXT_WINDOW`. Those two slots run inside eve's agent loop, and eve fails a turn when the model is not in the Gateway catalog and its context window is unknown.
 - **One interface, two uses:** each strategy provides a plain completion call (used by the cheap filter and other tool-level calls) and the model value that eve's `agent.ts` and subagent `agent.ts` files expect. eve's `model` field takes a Gateway string or any AI SDK language model, and the same value works in a plain AI SDK `generateText` call, so one model value per strategy serves both uses. The OpenAI-compatible strategy uses `@ai-sdk/openai-compatible`.
 - **Capabilities in v1:** each strategy provides the model value, plain completion, structured output (the cheap filter and deep match return JSON) and reasoning effort (passed through best-effort on OpenAI-compatible). Prompt caching is whatever eve does automatically inside the agent loop; tool-level calls add no cache markers. The batch API is out of v1; its capability flag stays in the interface so it can be added later.
-- **Pricing:** a built-in table holds per-million-token prices for `gpt-6-luna`, `gpt-5.6-luna`, `gpt-5.4-nano` and `gpt-5.4-mini` under both id formats. Any other model takes `LLM_<SLOT>_PRICE`. Without a known price, startup logs a warning and the Run records the cost as unknown; the daily deep-match cap still bounds spend. Prices feed the per-run cost estimate and the daily cost cap.
+- **Pricing:** a built-in table holds per-million-token prices for `gpt-6-luna`, `gpt-5.6-luna`, `gpt-5.4-nano` and `gpt-5.4-mini` under both id formats. Any other model takes `LLM_<SLOT>_PRICE`. Without a known price, startup logs a warning that names the slots the Cost cap cannot cover, and the Run records the cost as unknown; the daily deep-match cap still bounds deep-match spend. Prices feed the per-run cost estimate and the daily cost cap.
 - **Switching is measured:** changing a provider or model changes output quality, so the eval set runs before a new default is adopted.
 
 ### 8. Urgent alerts
@@ -274,10 +288,11 @@ hn-scout/
 | Profile | GitHub handle, interests, skip topics, projects (repo, summary, stack, dependencies, current focus), updated at | profile builder |
 | Seen story | HN id, title, URL, evaluated at, verdict (sent / skipped), output type | daily run |
 | Digest | date, item HN ids, sent at | daily run |
-| Run | started at, finished at, status, stories fetched, deep matches used, provider + model per slot, estimated cost | daily run |
+| Run | started at, finished at, status (incl. `capped`), stories fetched, deep matches used, provider + model per slot, estimated cost | daily run |
 | Watched dependency | repo, ecosystem, package name, version, source file | profile builder |
 | Alert record | canonical Advisory id, aliases, repo, sent or suppressed, Telegram message id, at | alert check |
 | Feedback | HN id, Story title + URL, Output type, repo or interest, "why you" line, reaction (up / down / more), 👎 reason, Run id, Profile updated at, created at, updated at | Telegram buttons (incl. create issue) |
+| Daily spend | date (your time zone), spent in $, calls with unknown cost | every model call, through the provider layer |
 | Article snapshot | HN id, article text, top comments, saved at (only for Items with a Reaction; 90 days, max 200) | daily run, on first Reaction |
 
 ## Data sources and integrations
@@ -335,7 +350,7 @@ Assertions are deterministic where possible: verdict, Output type, the Item name
 
 ## Hosting and cost
 
-Hosting is free on Vercel Hobby. Model costs depend on the selected provider and models; with the default setup (`gpt-6-luna` in every slot) they are about $0.30 a month, and moving deep match to `gpt-5.4-mini` brings them to about $2.
+Hosting is free on Vercel Hobby. Model costs depend on the selected provider and models; with the default setup (`gpt-6-luna` in every slot) they are about $0.30 a month, and moving deep match to `gpt-5.4-mini` brings them to about $2. Whatever the setup, the daily Cost cap ($0.30 by default, section 7) holds a month to about $9.
 
 **Hosting:** develop locally with `eve dev`, then deploy to the Vercel Hobby plan (free, personal non-commercial use). The bot's usage is far below Hobby's allowances:
 
@@ -362,7 +377,7 @@ Prices per million tokens (input / cached input / output, standard tier, checked
 
 What moves these numbers:
 
-- **Reasoning tokens:** reasoning is billed as output. Use the lowest `reasoningEffort` that passes the eval set, and log real token counts in the Run record.
+- **Reasoning tokens:** reasoning is billed as output. Every slot defaults to effort `low`; the pre-launch eval run checks whether `none` is enough. Real token counts are logged in the Run record.
 - **Prompt caching:** OpenAI caches repeated prompt prefixes of 1,024+ tokens automatically, and eve sets a cache key per session. Only the profile and rubric prefix (~3K tokens) repeats, which saves under $1 a month here. v1 adds no manual cache settings.
 - **Batch API:** 50% off for a non-urgent daily digest. It needs direct calls outside eve's agent loop, and only some strategies support it. Out of v1; the capability flag stays in the provider interface.
 
@@ -392,7 +407,7 @@ The biggest risk is generic, low-value suggestions; the quality rules and the ev
 | A scheduled run fails and is not retried | missed digest | window since last successful run + dedupe; `/run` fallback; Run records show gaps |
 | Article pages block fetching or are paywalled | thin deep matches | fall back to title + HN comments; mark the item as "based on discussion" |
 | Schedule starts up to 15 min late on Hobby | digest arrives slightly late | acceptable for a daily digest |
-| Model costs creep up (reasoning tokens, more matches) | over budget | hard daily deep-match cap; low effort setting; per-run cost estimate; usage alerts |
+| Model costs creep up (reasoning tokens, more matches) | over budget | hard daily deep-match cap; daily Cost cap on all model spend ($0.30 default); low effort setting; per-run cost estimate; usage alerts |
 | Switching LLM provider or model lowers quality | worse picks | run the eval set before changing the default; per-slot selection lets you switch one model slot at a time |
 | Anyone who finds the bot can talk to it | model budget spent by strangers | owner-only allowlist in the Telegram channel |
 | Profile goes stale | irrelevant picks | weekly rebuild; `/refresh` command |
@@ -404,7 +419,6 @@ Listed roughly in build order.
 
 - [ ] Which GitHub handle, and which repos count (private, forks, archived, an activity cut-off)?
 - [ ] Digest hour and IANA time zone?
-- [ ] Deep-match settings on `gpt-6-luna`: confirm reasoning effort `low` (the only effort run end to end in #6), the daily cost cap, and what happens when the cap is hit. Decide with the eval set.
 - [ ] Run reliability: how v1 reaches ≥ 95% delivered days when failed schedule runs are not retried (a watchdog on the 15-min schedule?), how a run is made idempotent, and what `/run` does when today's digest was already sent.
 - [ ] Profile input and editing: how interests, skip topics and pasted LinkedIn/X text get in, how you view and correct the inferred profile, and how manual edits survive the weekly rebuild.
 - [ ] GitHub issue drafting: what goes into the draft, how it is approved or edited in Telegram, and which repo it lands in.
@@ -413,6 +427,7 @@ Listed roughly in build order.
 **Resolved**
 
 - [x] Which storage? Upstash Redis: eve has no built-in cross-run store, Upstash has an eve adapter, and the free tier fits. Neon if SQL is needed later.
+- [x] Deep-match settings on `gpt-6-luna`? Effort `low` in every slot (`LLM_<SLOT>_EFFORT`), compared once against `none` and `medium` on the eval set before launch. A daily Cost cap (`DAILY_COST_CAP_USD`, default $0.30, env) covers all model spend; when it is reached the Digest goes out partial with a footer line and other model calls are refused until midnight. See sections 3 and 7, and #7.
 - [x] Matching funnel? Points threshold 20 (~80 stories a day), the cheap filter keeps the top 15, deep match sends the best 5, about $0.30 a month on `gpt-6-luna`. Matching uses stated interests as well as repos, interest-only Stories become Worth reading Items, and same-topic Stories are merged. Precision against the Owner's labels was about 30%, so re-run the funnel once real interests are entered. See #6.
 - [x] How does eve store state between runs? It doesn't: `defineState` lasts one session and each schedule run is a new session. Cross-run state goes in our own store.
 - [x] Does eve's Telegram channel support inline buttons? Only for tool approvals and questions; feedback buttons are custom code via `reply_markup` + `onCallbackQuery`, inside the channel file (no separate webhook).
