@@ -65,7 +65,7 @@ Eight components make up v1. GitHub issue drafting is in scope; its detailed des
 
 - **Input:** the GitHub handle (setup config), the selected repos (Runtime settings, see section 5), and the Stated part the Owner writes in Telegram (below).
 - Reads each repo through the GitHub REST API: README, languages, dependency files (manifests such as `package.json`, `pyproject.toml`, `requirements.txt`, `go.mod`, `Cargo.toml`, and their lockfiles; see section 8), last 30 commit messages.
-- Uses a fine-grained read-only token (Contents: read, Metadata: read). The token is required in practice: without one GitHub allows 60 requests an hour, and about 10 repos use that up. The same token also gives access to private repos if you choose to include them.
+- Uses a fine-grained read-only token limited to public repositories (Contents: read, Metadata: read). The token is required in practice: without one GitHub allows 60 requests an hour, and about 10 repos use that up. Private repos are out of v1 (#5), so the token never needs private access.
 - Produces a structured profile: per project a summary, stack, key dependencies with versions, and current focus inferred from recent commits (the **Inferred part**), plus your Stated part as you wrote it. Matching uses both: in the matching-funnel prototype (#6), only 2 of 22 Stories the Owner wanted touched a repo, and most were general AI and tech news that a repos-only profile scores at zero.
 - Refreshes weekly, on demand via `/refresh`, and straight after an applied change to a repo selection setting (`repos`, `activeWithinMonths`, `includeForks`, `exclude`), so the Profile and Watched dependencies follow the new selection at once.
 - Runs as plain code, not a subagent: a second workflow (`agent/lib/profile-build.ts`, one step per repo plus a merge step) started with `start()`, the same pattern as the daily Run (section 3). It is started by `/start`, `/refresh`, the Apply of a repo selection change, and the weekly tick. Work started inline from a Telegram handler runs after the webhook has already answered, so a long rebuild there would be neither durable nor retried.
@@ -529,7 +529,7 @@ The biggest risk is generic, low-value suggestions; the quality rules and the ev
 
 Listed roughly in build order.
 
-- [ ] Which GitHub handle, and which repos count (private, forks, archived, an activity cut-off)?
+- [ ] Which GitHub handle, and which repos count (forks, archived, an activity cut-off)? Private repos are out of v1 (#5).
 - [ ] Digest hour and IANA time zone?
 - [ ] First Hobby deploy, which the whole-system prototype could not test: real Workflow events per tick and per Run, OIDC inside schedule handlers, the Telegram webhook behind Deployment Protection, a deploy with direct OpenAI keys only (Vercel's eve page lists AI Gateway access as a prerequisite), article fetch success from Vercel egress, and `eve eval` under Bun + Node.
 - [ ] GitHub issue drafting: what goes into the draft, how it is approved or edited in Telegram, and which repo it lands in.
