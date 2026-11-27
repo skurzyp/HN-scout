@@ -1,6 +1,6 @@
 # HN Scout — Product Requirements
 
-Nov 26, 2026 · Status: Draft (single v1 release; decisions still being locked)
+Nov 27, 2026 · Status: Draft (single v1 release; decisions still being locked)
 
 ## Overview
 
@@ -68,6 +68,8 @@ Eight components make up v1. GitHub issue drafting is in scope; its detailed des
 - Uses a fine-grained read-only token (Contents: read, Metadata: read). The token is required in practice: without one GitHub allows 60 requests an hour, and about 10 repos use that up. The same token also gives access to private repos if you choose to include them.
 - Produces a structured profile: per project a summary, stack, key dependencies with versions, and current focus inferred from recent commits (the **Inferred part**), plus your Stated part as you wrote it. Matching uses both: in the matching-funnel prototype (#6), only 2 of 22 Stories the Owner wanted touched a repo, and most were general AI and tech news that a repos-only profile scores at zero.
 - Refreshes weekly, on demand via `/refresh`, and straight after an applied change to a repo selection setting (`repos`, `activeWithinMonths`, `includeForks`, `exclude`), so the Profile and Watched dependencies follow the new selection at once.
+- Runs as plain code, not a subagent: a second workflow (`agent/lib/profile-build.ts`, one step per repo plus a merge step) started with `start()`, the same pattern as the daily Run (section 3). It is started by `/start`, `/refresh`, the Apply of a repo selection change, and the weekly tick. Work started inline from a Telegram handler runs after the webhook has already answered, so a long rebuild there would be neither durable nor retried.
+- Reads the repo tree once (recursive) and filters it in code, capping manifests per repo. A large monorepo's tree can be 17 MB with hundreds of `package.json` copies under `examples/`. Lockfiles over 1 MB are fetched with the raw media type, because the Contents API returns them empty.
 - The profile is stored as JSON and readable by you.
 
 **Profile shape.** Three layers, each with one owner:
@@ -95,18 +97,20 @@ Eight components make up v1. GitHub issue drafting is in scope; its detailed des
 
 ### 2. HN scout
 
-- Runs once a day. Fetches stories posted since the last successful run (at least 24 h, at most ~30 h) via the Algolia HN search API (`search_by_date`, `tags=story`, `numericFilters` on `created_at_i` and `points`).
+- Runs once a day. Fetches Stories via the Algolia HN search API (`search_by_date`, `tags=story`, `numericFilters` on `created_at_i` and `points`) from a window that **ends 4 hours before the Run** and starts where the last successful Run's window ended (about 24 h; longer after a missed day). The first Run takes the 24 h before that end.
+- **Why the 4-hour lag:** each Story is checked against the points threshold once. Algolia's points are live, but young Stories have not reached 20 yet. Among Stories that end at 20+ points, about 20% of those 0–2 h old and 60% of those 2–4 h old were already there at query time, against about 96% at 4–8 h. A window ending at Run time loses about 10–12 qualifying Stories a day.
 - `tags=story` already includes Show HN and Ask HN, so one query covers top stories, Show HN and Ask HN.
 - Points threshold defaults to 20 (configurable). That yields about 80 stories a day (55–100 in a 7-day sample, Nov 20–26, 2026). Raising it to 30 or 50 only dropped Stories the Owner wanted, and the cheap filter costs about $0.001 a day at this volume.
 - Skips stories already evaluated in earlier runs (dedupe by HN id), so overlapping windows are harmless.
-- Top comments come from the official HN API: the first 10 ids in a story's `kids` list, which are in ranked display order, fetched one request each. Algolia's items endpoint returns the whole tree in one request, but not in ranked order. It is the fallback.
+- **Seen only after the send.** A Run's Stories are recorded as seen only once its Digest has been sent, or the Run ended with nothing to send. If the Run fails, they stay unseen and the retry (section 5) evaluates them again. In the whole-system prototype, marking them before the send made the retry find 0 fresh Stories and send "Nothing matched today", which silently lost the day.
+- Top comments come from the official HN API: the first 10 live ids in a story's `kids` list (dead and deleted ids are skipped; about 1 in 6 is one), which are in ranked display order, fetched one request each. Algolia's items endpoint returns the whole tree in one request, but not in ranked order. It is the fallback.
 
 ### 3. Two-stage matching
 
-1. **Cheap filter:** the filter model scores every story title + URL against the profile (projects and interests) in one batched call and keeps the top N, where N is the daily deep-match cap. This is a plain model call inside a tool, not a full agent turn.
+1. **Cheap filter:** the filter model scores every story title + URL against the profile (projects and interests) in one batched call and keeps the top N, where N is the deep-match cap. This is a plain model call in the daily-run workflow, not an agent turn.
 2. **Deep match:** the deep-match model reads the full article and top 10 HN comments for each survivor, together with the profile, and decides whether there is a real, specific link to a project or a listed interest.
-    - **Hard daily cap** on deep matches (default 15, configurable). This is a requirement, not a tuning knob: it bounds spend whichever model is selected. On the default `gpt-6-luna` at low reasoning effort a deep match costs about $0.0005 (about 4K tokens in, 200 out), but a larger model (or a long article with high reasoning effort) multiplies that. The daily Cost cap (section 7) catches what the count cap cannot.
-    - Each deep match runs as its own step (a deep-matcher subagent call), so no single step approaches Vercel Hobby's 300 s function limit.
+    - **Hard cap per Run** on deep matches (default 15, configurable). This is a requirement, not a tuning knob: it bounds spend whichever model is selected. It counts per Run, not per day, so a `/run` after the day's Digest (section 5) still has deep matches to use. An evening `/run` covers about 11 h of Stories and can fill its cap. Spend stays bounded because each Story is evaluated only once across Runs, and the daily Cost cap (section 7) is the backstop. On the default `gpt-6-luna` at low reasoning effort a deep match costs about $0.0005 (about 4K tokens in, 200 out), but a larger model (or a long article with high reasoning effort) multiplies that. The daily Cost cap (section 7) catches what the count cap cannot.
+    - **Each deep match is its own durable step:** a `"use step"` call inside the daily-run workflow, a standalone `"use workflow"` function in `agent/lib/daily-run.ts` started with `start()` (from `eve/workflow/api`) by the tick and by `/run` (section 5). No step comes near Vercel Hobby's 300 s function limit. A failed step retries without redoing the others, and no agent session starts, so there is no extra model turn. It cannot be a subagent call: eve gives plain code (schedule and channel handlers) no way to call a subagent. eve's docs don't show this pattern. The whole-system prototype confirmed it with `eve build` and `eve dev`: the workflow must be a named export (`export default` is rejected), and an `agent/workflows/` directory is ignored.
     - Items without a specific link are dropped.
     - Stories about the same topic on the same day (e.g. three separate "PostgreSQL 19" posts) become one Item before ranking.
     - Survivors are ranked by the deep match's confidence; the top 5 go into the digest. In the #6 sample week, a cap of 15 sent 2–7 Items a day and 1 day in 7 came up short of 3.
@@ -127,11 +131,22 @@ Urgent alerts are not Digest items. They are separate messages, described in sec
 
 ### 5. Delivery
 
-- An eve schedule (`agent/schedules/daily-digest.ts`) sends the digest once a day at a fixed hour in your IANA time zone. On Vercel it runs as a Vercel Schedule (beta). On Hobby the run starts within a 15-minute window after the scheduled time. Failed runs are not retried; `/run` is the manual fallback.
-- Format: a header line, then per item its type, title, a 2–4 line body, "why you" line, article link and HN link.
-- Sent with `parse_mode: HTML`. eve's channel sends plain text by default, so the digest uses its own `sendMessage` body. Telegram's limit is 4096 characters; a 5-item digest is about 2.5K.
+- **The tick.** One eve schedule, `agent/schedules/tick.ts`, runs every 15 minutes (`*/15 * * * *`). On Vercel it runs as a Vercel Schedule (beta): on Hobby it starts within a 15-minute window and a failed run is not retried. Each tick first runs the Urgent alert check (section 8). Then it decides the Digest from stored state. The Run is due when all three hold:
+  - the time in your time zone is at or past the digest time;
+  - today's Digest has not been sent;
+  - today has had fewer than 3 failed attempts.
+
+  A due tick starts the daily-run workflow (section 3). A Run lock in Upstash stops two overlapping ticks, or a tick and `/run`, from starting two Runs at once. It is taken with NX when a Run starts, by the tick or by `/run`, and released when the Run ends (sent, capped or failed). Its TTL only guards against a crashed workflow, so a failed Run's retry is never blocked by it. A cron is fixed at build time, so this check is what lets the digest time and time zone be Runtime settings. It is also the retry: a failed Run is tried again on the next tick, up to 3 times a day. After the third failure the bot sends one line ("Today's Digest failed 3 times: <error>. /run to try again."), because Hobby keeps runtime logs for only an hour.
+- **Plain code only** ([ADR 0005](docs/adr/0005-scheduled-work-is-plain-code-not-agent-sessions.md)). The tick, the workflows and Urgent alerts never start an eve agent session. They send through `agent/lib/telegram.ts`, which calls the Bot API (`sendMessage`, `editMessageText`) directly, never eve's `to(telegram, …).send`. Every eve session is a Vercel Workflow run, and a session on each of the 2,880 ticks a month would cost 17K–52K Workflow events against Hobby's 50K. Running out pauses the bot for about 30 days. Only the Conversation (below) uses agent sessions.
+- **Changing the digest time** takes effect at the next tick. If you move it to a time that has already passed today and today's Digest hasn't gone out, the Digest goes out at the next tick. If today's Digest has already gone out, the next one comes tomorrow at the new time.
+- Format: a header line, then per item its number, type, title, a 2–4 line body, "why you" line, article link and HN link. The feedback keyboard sits under the whole message (section 6).
+- Sent with `parse_mode: HTML` through `lib/telegram.ts`:
+  - It escapes `<`, `>` and `&` in every HN title, OSV summary and model output.
+  - It splits a message over 4,096 characters only between Items or entries, never inside a tag. eve's own splitter can cut a tag, and eve's channel types lack `parse_mode`.
+  - A 5-item digest is about 2.5K characters.
 - Hard cap of 5 items. A day with no good match sends a one-line "nothing today" note.
-- Commands: `/start` (onboarding, below; once a Profile exists it shows `/profile`), `/profile` (show profile), `/settings` (show Runtime settings), `/refresh` (rebuild profile), `/run` (run the digest now). eve has no command registry for private chats, so the channel's `onMessage` handler routes them. They are also registered with BotFather `/setcommands` for the menu. `/run` calls the same digest function (`agent/lib/digest.ts`) as the schedule.
+- Commands: `/start` (onboarding, below; once a Profile exists it shows `/profile`), `/profile` (show profile), `/settings` (show Runtime settings), `/refresh` (rebuild profile), `/run` (run the digest now, below). eve has no command registry for private chats, so the channel's `onMessage` handler routes them. They are also registered with BotFather `/setcommands` for the menu. `/run` and `/refresh` start the same workflows as the tick, with `start()`.
+- **`/run`.** It takes the same Run lock as the tick; if a Run is already in progress it replies "A Run is already in progress." Before today's Digest has gone out, it starts today's Run at once: the same Run the tick would start, and the manual retry after 3 failures. After today's Digest, it runs a fresh window, from where the last Run's window ended to 4 hours ago. If anything matches, it sends a second Digest; otherwise it replies "Nothing new since today's Digest at 07:02." That Run has its own deep-match cap (section 3) and counts against the day's Cost cap. The next scheduled Run's window starts where it ended.
 - **Conversation.** Any other message from you goes to the `agent` Model slot. It handles Profile and Runtime settings edits, questions about the Profile, settings and recent Digests ("why did you send the Postgres one?"), and GitHub issue drafts. It answers unrelated chat with one line saying what it is for, and never starts a Run or rebuild by itself: `/run` and `/refresh` stay explicit. When the daily cost cap is reached it replies with a fixed line; commands and buttons keep working.
 - **Proposed change.** The one way the bot changes anything on your behalf, reused by GitHub issue drafts:
   - One message shows before → after for each field it touches, with ✅ Apply · ✏️ Change · ✖️ Cancel. `callback_data` carries its id.
@@ -152,20 +167,21 @@ Urgent alerts are not Digest items. They are separate messages, described in sec
   | `alertMinSeverity` | `high` | next tick |
 
   Model selection, effort and the daily cost cap are setup config, not Runtime settings (see section 7 and Hosting and cost).
-- **Onboarding.** Telegram does not let a bot write first, so nothing happens until you send `/start`. With no Profile yet, `/start` replies "building your profile from N repos…", runs the first build, sends `/profile`, then asks for Interests, Skip topics and Things to learn and offers the optional LinkedIn/X paste. Until the first build finishes, ticks skip the Digest; the Urgent alert baseline scan runs as soon as the build has produced Watched dependencies. Digests start at the next digest time after the build, even with an empty Stated part. While Interests are empty, each Digest ends with a one-line nudge to add them.
+- **Onboarding.** Telegram does not let a bot write first, so nothing happens until you send `/start`. With no Profile yet, `/start` replies "building your profile from N repos…", runs the first build, sends `/profile`, then asks for Interests, Skip topics and Things to learn and offers the optional LinkedIn/X paste. Until the first build finishes, ticks skip the Digest; the Urgent alert baseline scan runs as soon as the build has produced Watched dependencies. Digests start at the next digest time after the build, even with an empty Stated part. If the first build finishes after today's digest time, today is marked done, so the first Digest comes tomorrow. Without that marker, the tick's "at or past digest time, not sent today" rule would send one at the next tick, on the evening of `/start` (seen in the prototype). While Interests are empty, each Digest ends with a one-line nudge to add them.
 - **Access:** the bot answers only your Telegram user id (allowlist in `onMessage`) and ignores everyone else. eve's default answers any private message, which would let anyone who finds the bot spend your model budget.
 
 ### 6. Feedback
 
 - Inline buttons per item: 👍, 👎, "more like this", and for improvements "create issue".
+- **One keyboard, one row per Item.** A Telegram message carries one inline keyboard, under the whole message. So the Digest stays one message, and its keyboard has one numbered row per Item (`1 👍 · 1 👎 · 1 More · 1 Issue`, with Issue only on Improvements). Any change to a row edits the whole keyboard (`editMessageReplyMarkup`), and the other rows stay as they are.
 - The buttons are custom: sent with `reply_markup` and handled in the channel's `onCallbackQuery` hook. eve's built-in buttons cover only tool approvals and questions. `callback_data` is limited to 64 bytes, so encode it compactly (e.g. `up:<hnId>`).
 - "Create issue" drafts a GitHub issue and creates it only after you tap approve.
-- **What each button means.** 👍 = a good, useful Item (the whole Item, not just its topic). 👎 = it should not have been sent; the buttons then swap to an optional one-tap reason row: off-topic · too generic · wrong · already knew. More like this = 👍 plus "more on this subject". Each Item keeps one Reaction and the latest tap wins. A "create issue" tap on an Item with no Reaction records 👍 (it never overwrites one you set). No tap teaches nothing. Urgent alerts get no Reactions.
+- **What each button means.** 👍 = a good, useful Item (the whole Item, not just its topic). 👎 = it should not have been sent; that Item's row is then replaced in place by an optional one-tap reason row: off-topic · too generic · wrong · already knew. More like this = 👍 plus "more on this subject". Each Item keeps one Reaction and the latest tap wins. A "create issue" tap on an Item with no Reaction records 👍 (it never overwrites one you set). No tap teaches nothing. Urgent alerts get no Reactions.
 - **How Reactions shape picks.** Recent Reactions go into the prompts as Feedback examples; the Profile is never changed by feedback ([ADR 0004](docs/adr/0004-learning-through-feedback-examples-only.md)).
 
   | Stage | Examples | Picked by | Fed by |
   | --- | --- | --- | --- |
-  | Cheap filter | up to 20: title, Reaction, 👎 reason (~400 tokens, once a day) | every More like this first, then most recent; 👍 and 👎 balanced within 2:1 | 👍, More like this, bare 👎, off-topic, already knew |
+  | Cheap filter | up to 20: title, Reaction, 👎 reason (~400 tokens, once per Run) | every More like this first, then most recent; 👍 and 👎 balanced within 2:1 | 👍, More like this, bare 👎, off-topic, already knew |
   | Deep match | up to 6: title, Output type, repo or interest, "why you" line, Reaction, reason (~500 tokens per deep match) | most recent, at least 2 positive and 2 negative when available; one block shared by every deep match in a Run (the repo is not known before the match, and a shared prefix is cacheable) | 👍, More like this, bare 👎, too generic, wrong |
 
   Example counts are constants tuned against the eval set. Only Reactions from the last 90 days are used; older ones stay stored for metrics. With no recent Reactions the block is left out and nothing is seeded. The weekly Profile rebuild ignores feedback.
@@ -217,9 +233,19 @@ The pipeline never calls a model vendor directly. Every model call goes through 
 
   Model ids use the provider's own format (e.g. `gpt-6-luna` on the OpenAI API, `openai/gpt-6-luna` on AI Gateway). Provider and model are separate variables because some ids contain colons (e.g. OpenRouter's `:free` suffix). Only the selected providers' secrets are required.
 
-- **Defaults:** every slot defaults to `gpt-6-luna`, a small model that keeps cost near zero: `gpt-6-luna` on the OpenAI API, `openai/gpt-6-luna` on AI Gateway, with reasoning effort `low` (see below). The matching-funnel prototype (#6) picked it over `gpt-5.4-nano`, which sent too few Items to fill a digest (0 of 7 days with 3 or more) and costs twice as much. The eval set still checks it, and an Owner who wants more can set a larger model per slot (e.g. `gpt-5.4-mini` for `deepMatch`). The OpenAI-compatible strategy has no built-in defaults, because its base URL can point at any catalog: every slot it serves needs `LLM_<SLOT>_MODEL`. The setup guide lists recommended picks for Nebius and OpenRouter: a model, price and context window for each slot.
-- **Reasoning effort:** `LLM_<SLOT>_EFFORT` defaults to `low` in every slot and is passed to the model as is (best-effort on OpenAI-compatible). `gpt-6-luna` accepts `none`, `low` and `medium`; only `low` was run end to end in #6 (3–7 sends a day, every day with 3 or more, $0.0005 per Story). Before launch, the eval set's frozen core compares `none`, `low` and `medium` once, and the default changes only if `none` also passes (fewer tokens) or `low` fails (then `medium`). Nothing in v1 waits on that comparison. Effort is setup config like the model, so changing it takes a redeploy.
-- **Cost cap:** `DAILY_COST_CAP_USD` (default `0.30`, `0` turns it off) limits model spend across all four slots in one calendar day in your time zone, so `/run` re-runs, Telegram conversations and Profile rebuilds count as well as the daily Run. Each call's cost (token counts × price) is added to the day's spend record, and a model call is refused before it starts if the day's spend has already reached the cap, so the cap is overshot by at most one call. Calls with an unknown price add nothing (see Pricing). `eve eval` runs happen outside the deployment and do not count. $0.30 is about 30× a normal day (~$0.01) and about 4× a day with `gpt-5.4-mini` for deep match, and it holds a month to about $9, inside the $10 goal. It is setup config, not a runtime setting: it belongs with the model and price choices made at deploy time, and a spending guardrail that can be raised from a chat is weaker. When the cap is reached:
+- **Defaults:** every slot defaults to `gpt-6-luna`, a small model that keeps cost near zero: `gpt-6-luna` on the OpenAI API, `openai/gpt-6-luna` on AI Gateway, with reasoning effort `low` (see below). The matching-funnel prototype (#6) picked it over `gpt-5.4-nano` (since marked deprecated by OpenAI), which sent too few Items to fill a digest (0 of 7 days with 3 or more) and costs twice as much. The eval set still checks it, and an Owner who wants more can set a larger model per slot (e.g. `gpt-5.4-mini` for `deepMatch`). The OpenAI-compatible strategy has no built-in defaults, because its base URL can point at any catalog: every slot it serves needs `LLM_<SLOT>_MODEL`. The setup guide lists recommended picks for Nebius and OpenRouter: a model, price and context window for each slot.
+- **Reasoning effort:** `LLM_<SLOT>_EFFORT` defaults to `low` in every slot and is passed to the model as is (best-effort on OpenAI-compatible). `gpt-6-luna` accepts `none`, `low`, `medium` (its default), `high`, `xhigh` and `max`.
+  - **Sent on every call.** Because the model's own default is `medium`, the effort is never left out: a call that drops it silently costs more. The `agent` slot sets it through `reasoningEffort` in `agent.ts`. Pipeline calls set it through `providerOptions`, because eve's `openai()` helper takes only a model id.
+  - **Wire format per strategy:** `reasoning.effort` on the Responses API, `providerOptions.openai.reasoningEffort` forwarded as is on Gateway, `reasoning_effort` on OpenAI-compatible.
+  - **No reasoning summary.** `@ai-sdk/openai` asks for a detailed reasoning summary unless told otherwise; v1 turns it off, since nothing reads it.
+  - **Function calling over Chat Completions.** On a Chat Completions endpoint (the OpenAI-compatible strategy), `gpt-6-luna` supports function calling only with effort `none`. An `agent` slot routed that way needs `LLM_AGENT_EFFORT=none`.
+
+  Only `low` was run end to end in #6 (3–7 sends a day, every day with 3 or more, $0.0005 per Story). Before launch, the eval set's frozen core compares `none`, `low` and `medium` once, and the default changes only if `none` also passes (fewer tokens) or `low` fails (then `medium`). Nothing in v1 waits on that comparison. Effort is setup config like the model, so changing it takes a redeploy.
+- **Cost cap:** `DAILY_COST_CAP_USD` (default `0.30`, `0` turns it off) limits model spend across all four slots in one calendar day in your time zone, so `/run` re-runs, Telegram conversations and Profile rebuilds count as well as the daily Run. Each call's cost (token counts × price, see Pricing) is added to the day's spend record, and a model call is refused before it starts if the day's spend has already reached the cap, so the cap is overshot by at most one call. eve's hooks and `limits.sessionUsage` see only agent-loop calls, so there are two enforcement points:
+  - The pipeline's own calls (Cheap filter, Deep match, Profile builder) check and add to the ledger inside the provider layer.
+  - The `agent` slot does it in two hooks: `model.requested` refuses the call with `ctx.cancel()`, and `model.call.settled` adds the cost.
+
+  Calls with an unknown price add nothing (see Pricing). `eve eval` runs happen outside the deployment and do not count. $0.30 is about 30× a normal day (~$0.01) and about 4× a day with `gpt-5.4-mini` for deep match, and it holds a month to about $9, inside the $10 goal. It is setup config, not a runtime setting: it belongs with the model and price choices made at deploy time, and a spending guardrail that can be raised from a chat is weaker. When the cap is reached:
 
   | What | Behaviour |
   | --- | --- |
@@ -230,9 +256,14 @@ The pipeline never calls a model vendor directly. Every model call goes through 
 
   No budget is held back for the Digest: the cap resets at midnight, well before the digest time, and the one-line note covers the rare day it is used up first.
 - **Startup validation:** the app refuses to start if a selected provider's key or base URL is missing, if an OpenAI-compatible slot has no model, or if `deepMatch` or `agent` runs on OpenAI-compatible without `LLM_<SLOT>_CONTEXT_WINDOW`. Those two slots run inside eve's agent loop, and eve fails a turn when the model is not in the Gateway catalog and its context window is unknown.
-- **One interface, two uses:** each strategy provides a plain completion call (used by the cheap filter and other tool-level calls) and the model value that eve's `agent.ts` and subagent `agent.ts` files expect. eve's `model` field takes a Gateway string or any AI SDK language model, and the same value works in a plain AI SDK `generateText` call, so one model value per strategy serves both uses. The OpenAI-compatible strategy uses `@ai-sdk/openai-compatible`.
-- **Capabilities in v1:** each strategy provides the model value, plain completion, structured output (the cheap filter and deep match return JSON) and reasoning effort (passed through best-effort on OpenAI-compatible). Prompt caching is whatever eve does automatically inside the agent loop; tool-level calls add no cache markers. The batch API is out of v1; its capability flag stays in the interface so it can be added later.
-- **Pricing:** a built-in table holds per-million-token prices for `gpt-6-luna`, `gpt-5.6-luna`, `gpt-5.4-nano` and `gpt-5.4-mini` under both id formats. Any other model takes `LLM_<SLOT>_PRICE`. Without a known price, startup logs a warning that names the slots the Cost cap cannot cover, and the Run records the cost as unknown; the daily deep-match cap still bounds deep-match spend. Prices feed the per-run cost estimate and the daily cost cap.
+- **One interface, two uses:** each strategy provides a plain completion call (used by the Cheap filter, the Deep match steps and the Profile builder) and the model value that eve's `agent.ts` expects. eve's `model` field takes a Gateway string or any AI SDK language model, and the same value works in a plain AI SDK `generateText` call, so one model value per strategy serves both uses. The OpenAI-compatible strategy uses `@ai-sdk/openai-compatible` with `supportsStructuredOutputs: true`. Without that flag the SDK quietly downgrades strict `json_schema` to `json_object`. The prototype confirmed all three strategies send strict structured output and the effort on the wire.
+- **Capabilities in v1:** each strategy provides the model value, plain completion, structured output (the cheap filter and deep match return JSON) and reasoning effort (passed through best-effort on OpenAI-compatible). Prompt caching is whatever eve does automatically inside the agent loop; pipeline calls add no cache markers (OpenAI still caches long prefixes on its own). The batch API is out of v1; its capability flag stays in the interface so it can be added later.
+- **Pricing:** a built-in table holds per-million-token prices for `gpt-6-luna`, `gpt-5.6-luna` and `gpt-5.4-mini` under both id formats; `gpt-5.4-nano` is deprecated and left out.
+  - **Four buckets:** uncached input, cached input, cache writes and output. GPT-5.6 and later models bill cache writes at 1.25× the input rate, and caching is on by default.
+  - **Reasoning counted once.** OpenAI's output count already includes reasoning tokens, so they are not added again.
+  - **Gaps priced as input.** `@ai-sdk/openai-compatible` reports no cache writes, so on that strategy writes are priced as plain input, a small undercount that is accepted.
+
+  Any other model takes `LLM_<SLOT>_PRICE`, and its cached input and cache writes are priced at the input rate. Without a known price, startup logs a warning that names the slots the Cost cap cannot cover, and the Run records the cost as unknown; the deep-match cap still bounds deep-match spend. Prices feed the per-run cost estimate and the daily cost cap.
 - **Switching is measured:** changing a provider or model changes output quality, so the eval set runs before a new default is adopted.
 
 ### 8. Urgent alerts
@@ -240,15 +271,28 @@ The pipeline never calls a model vendor directly. Every model call goes through 
 An Urgent alert reports an Advisory (a vulnerability or a malicious package) that affects the version of a dependency you actually use. It is its own Telegram message, sent as soon as it is found, and never part of the Digest.
 
 - **Trigger:** security Advisories from OSV.dev only. HN Stories reach you only through the Digest. Breaking changes (new major versions) are not alerted in v1.
-- **Watched dependencies:** the direct dependencies of each selected repo, in npm, PyPI, Go and crates.io. Direct dependencies come from the manifest (`go.mod` lines not marked `// indirect`); the exact version comes from the lockfile (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `poetry.lock`, `uv.lock`, `Cargo.lock`) when there is one, otherwise from the manifest's minimum allowed version. A range that cannot be parsed is skipped. Dependency files are found anywhere in the repo tree, skipping `node_modules/`, `vendor/`, `examples/` and test fixtures. The list is built with the Profile and refreshes with it (weekly and on `/refresh`).
-- **Detection:** the alert check is its own step of the 15-minute tick and runs before the Digest step, so a failure in one never blocks the other. Each tick sends every Watched dependency to OSV `querybatch` (up to 1,000 per call) and compares the returned Advisory ids with those already handled; only new Advisories are fetched in full (`GET /v1/vulns/{id}`). If OSV fails, the GitHub Advisory Database (`GET /advisories?affects=…`, with the public-read token) answers instead. No feed cursor is kept ([ADR 0001](docs/adr/0001-requery-watched-dependencies-each-tick.md)).
-- **Severity:** HIGH and CRITICAL (CVSS ≥ 7.0, or the GHSA severity) alert, and so do malicious packages (`MAL-` ids) and Advisories with no severity (common in the Go and PyPA databases). LOW and MODERATE never alert and appear nowhere else. The threshold is a runtime setting, `alertMinSeverity` (default `high`).
-- **Dedupe:** one message per Advisory, listing every affected repo. Aliases (GHSA, CVE, PYSEC, GO, …) collapse into one canonical id: the GHSA id, else the CVE, else the OSV id. The key is (canonical id, repo) and is kept forever. A repo that becomes affected later gets a follow-up for that repo only. Later changes to an Advisory send nothing, except that a withdrawn Advisory that was already alerted gets a one-line retraction, sent as a reply to the original message.
+- **Watched dependencies:** the direct dependencies of each selected repo, in npm, PyPI, Go and crates.io. Direct dependencies come from the manifest (`go.mod` lines not marked `// indirect`); the exact version comes from the lockfile (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `poetry.lock`, `uv.lock`, `Cargo.lock`) when there is one, otherwise from the manifest's minimum allowed version. A manifest with no lockfile beside it uses the nearest lockfile above it, because a workspace monorepo keeps one lockfile at its root for every package under `apps/*` or `packages/*`. A range that cannot be parsed is skipped, and so are wildcards (`*`, which would read as 0.0.0 and match almost every Advisory) and workspace references (`workspace:*`). Dependency files are found anywhere in the repo tree, skipping `node_modules/`, `vendor/`, `examples/` and test fixtures. The Owner's repos use `bun.lock`, `uv.lock` and `poetry.lock`, and one is a workspace monorepo. The list is built with the Profile and refreshes with it (weekly, on `/refresh` and after a repo selection change).
+- **Detection:** the alert check is its own step of the 15-minute tick and runs before the Digest step, so a failure in one never blocks the other. Each tick sends every Watched dependency to OSV `querybatch` (up to 1,000 per call) and compares the returned Advisory ids with those already handled; only new Advisories are fetched in full (`GET /v1/vulns/{id}`). Ecosystem names are case-sensitive (`npm`, `PyPI`, `Go`, `crates.io`), and one bad name fails the whole batch with HTTP 400. `next_page_token` is followed when present: the batch limit and pagination are undocumented, and a missed page would hide Advisories. If OSV fails, the GitHub Advisory Database (`GET /advisories?affects=…&ecosystem=…`, with the public-read token) answers instead. It returns withdrawn Advisories too, so those with `withdrawn_at` set are dropped. No feed cursor is kept ([ADR 0001](docs/adr/0001-requery-watched-dependencies-each-tick.md)).
+- **Severity** is decided per alias cluster (every record that names the same Advisory), never per record:
+  1. The cluster takes the highest text severity of any record in it. A GO or PYSEC record without one usually lists a GHSA alias that has one, and that record is fetched when the batch did not return it.
+  2. If no record has a text severity, a CVSS v3 or v4 calculator scores the vector. OSV gives vectors, never numeric scores.
+  3. Only when both fail is the severity unknown.
+
+  HIGH and CRITICAL (GHSA HIGH/CRITICAL, or CVSS ≥ 7.0) alert, and so do malicious packages (`MAL-` ids) and unknown severity. LOW and MODERATE never alert and appear nowhere else. The threshold is a runtime setting, `alertMinSeverity` (default `high`). On the Owner's 5 repos, 25 of 56 matching records had no severity of their own, and a per-record rule would have alerted on every one. Most have a severity on an alias record, and about 15 clusters have only a CVSS vector.
+- **Dedupe:** one message per Advisory, listing every affected repo. Aliases (GHSA, CVE, PYSEC, GO, …) collapse into one canonical id: the GHSA id, else the CVE, else the OSV id. The key is (canonical id, repo) and is kept forever, so an Advisory you leave unfixed is never sent again. That holds on later ticks, after Profile rebuilds, and when a repo leaves the selection and comes back. A repo that becomes affected later gets a follow-up for that repo only. Later changes to an Advisory send nothing, with one exception, a withdrawal:
+  - **Trigger.** `querybatch` leaves withdrawn records out, so a withdrawal shows up only as an alerted id that is missing from the batch. An id also goes missing when the repo was fixed, which is the common case.
+  - **Check.** The id is fetched with `GET /v1/vulns/{id}` once, on the first tick it goes missing, and the result is recorded on the Alert record (missing since, withdrawal checked at). The retraction goes out only if the record has a `withdrawn` timestamp. A missing id that has been checked is never fetched again on later ticks.
+  - **Message.** A one-line reply to the original message, worded by the stated reason. Withdrawals are often "duplicate advisory", where the vulnerability lives on under another id, so the reply names that id.
 - **Check before sending:** the affected repo's dependency file is fetched again (one GitHub request per repo). Repos that no longer use a vulnerable version are dropped and their keys recorded silently; with no repo left, nothing is sent.
-- **Bursts:** the first scan of a newly watched repo, including the first deployment, sends one baseline message listing its existing Advisories, newest first. After that, at most 5 alerts go out per tick; any more fold into one summary message.
+- **Bursts:** the first scan of a newly watched repo, including the first deployment, sends one baseline message, built to fit in 4,096 characters:
+  - totals by severity;
+  - the 10 worst Advisories, by severity and then newest;
+  - one line counting the rest by package ("and 14 more: torch ×6, urllib3 ×3, …").
+
+  Every Advisory in it, listed or only counted, is recorded as handled. On the Owner's repos, a full listing came to 4,854 characters. After the baseline, at most 5 alerts go out per tick, about 1 s apart (Telegram allows about one message per second per chat), and any more fold into one summary message.
 - **Quiet hours:** alerts always go out at once. From 22:00 until the digest time, in your time zone, they are sent with `disable_notification` (silent), except malware and CRITICAL.
 - **No overlap with the Digest:** the Digest has no alert section and is not deduplicated against alerts. A Story about the same vulnerability can still win a Digest slot, because its discussion adds something the alert does not.
-- **Format:** a fixed HTML template, with no model call and no buttons:
+- **Format:** a fixed HTML template (OSV text escaped), with no model call and no buttons:
 
   ```
   🚨 HIGH · lodash 4.17.20 (npm)            ← 🦠 MALWARE for MAL- ids
@@ -258,19 +302,23 @@ An Urgent alert reports an Advisory (a vulnerability or a malicious package) tha
   GHSA-xxxx · CVE-2021-23337                ← links to osv.dev and the GitHub advisory
   ```
 
-- **Cost:** no model tokens. About one OSV request and ~5 Upstash commands per tick (about 15K commands a month); GitHub requests only when an alert is about to be sent.
+- **Cost:** no model tokens. About one OSV request and ~4 Upstash commands per tick for the alert check (~8 with the tick's Digest check, about 24K commands a month, measured in the prototype). GitHub requests are made only when an alert is about to be sent.
 
 ## System architecture
 
-HN Scout is one eve agent with a daily pipeline, a weekly profile builder, a swappable LLM provider layer and a small store that keeps state between runs.
+HN Scout is one eve agent with a 15-minute tick, a daily-run workflow, a weekly profile build, a swappable LLM provider layer and a small store that keeps state between runs. Only the Telegram conversation uses eve agent sessions. Scheduled work is plain code ([ADR 0005](docs/adr/0005-scheduled-work-is-plain-code-not-agent-sessions.md)).
 
 ```mermaid
 flowchart TD
-    S["Daily schedule (Vercel Schedule, beta)<br/>Hobby: starts within 15 min, no retries"] --> H["HN scout<br/>Algolia: since last run, 20+ points, ~80 stories"]
+    K["15-minute tick (Vercel Schedule, beta)<br/>plain code, no agent session"] --> A["Urgent alert check<br/>OSV querybatch, templated messages"]
+    K -- "past digest time, not sent today, fewer than 3 failures" --> S["Daily-run workflow (start())<br/>one durable step per deep match"]
+    R["/run"] --> S
+    S --> H["HN scout<br/>Algolia: last window end → now − 4 h, 20+ points, ~80 stories"]
     H --> F["Cheap filter · filter model (default gpt-6-luna)<br/>one batched call on titles vs projects + interests, keeps top N = cap"]
-    F --> D["Deep match · deep-match model (default gpt-6-luna)<br/>article + top comments + profile, max 15/day, sends top 5"]
-    D --> T["Digest to Telegram (HTML, owner only)<br/>improvement, playground project, TLDR lesson, worth reading"]
-    P["Profile builder (weekly)<br/>GitHub repos, READMEs, deps, commits;<br/>Stated part + Corrections kept apart"] -- writes profile --> DB[("Storage (Upstash Redis)<br/>profile JSON · seen story IDs · runs · feedback")]
+    F --> D["Deep match · deep-match model (default gpt-6-luna)<br/>article + top comments + profile, max 15 per Run, sends top 5"]
+    D --> T["Digest to Telegram (HTML, owner only, direct Bot API)<br/>improvement, playground project, TLDR lesson, worth reading"]
+    P["Profile build workflow (weekly, /refresh, /start)<br/>GitHub repos, READMEs, deps, commits;<br/>Stated part + Corrections kept apart"] -- writes profile --> DB[("Storage (Upstash Redis)<br/>profile JSON · seen story IDs · runs · feedback")]
+    A --> TG["Telegram Bot API"]
     DB -- seen IDs, last run --> H
     DB -- profile --> F
     DB -- profile --> D
@@ -281,7 +329,7 @@ flowchart TD
     FB -- stores reactions --> DB
 ```
 
-The daily pipeline runs top to bottom once a day. Every model call goes through the provider layer, which config points at a provider. Storage carries the profile, the stories already evaluated, run history and your feedback from one run to the next.
+The tick runs every 15 minutes. The daily pipeline runs top to bottom once a day, when the tick finds it due. Every model call goes through the provider layer, which config points at a provider. Storage carries the profile, the stories already evaluated, run history and your feedback from one run to the next.
 
 ### eve project layout (proposed)
 
@@ -293,40 +341,41 @@ hn-scout/
     agent.ts              # root agent; model comes from the LLM provider layer
     instructions.md       # role and quality rules
     lib/
-      digest.ts           # daily pipeline, shared by the schedule and /run
+      daily-run.ts        # "use workflow": fetch + Cheap filter, one "use step" per deep match, send; started by the tick and /run
+      profile-build.ts    # "use workflow": one step per repo, then merge; weekly tick, /refresh, /start, repo-selection Apply
+      tick.ts             # is the Run due? (digest time, sent today, attempts), Run lock
+      telegram.ts         # direct Bot API: HTML escaping, splitting, keyboards; never eve's to(...).send
+      hn.ts               # Algolia window + HN API top comments
+      article.ts          # article text (Readability) with the "based on discussion" fallback
+      github.ts           # repos, READMEs, dependency files, commits
+      deps.ts             # manifests + lockfiles → Watched dependencies
+      store.ts            # Upstash (@upstash/redis): profile, seen stories, runs, feedback, spend
       proposals.ts        # Proposed change: store, validate, apply, expire (reused by issue drafts)
       settings.ts         # Runtime settings: env defaults + values set in Upstash
       profile.ts          # merges Stated part, Inferred part and Corrections for matching and /profile
-      alerts.ts           # urgent alert check, one step of the 15-min tick
+      alerts.ts           # urgent alert check, the first step of each tick
       llm/
         provider.ts       # LlmProvider interface, capabilities, pricing
         index.ts          # picks the strategy per model slot from config
         openai.ts         # direct OpenAI API (default)
         ai-gateway.ts     # Vercel AI Gateway
         openai-compatible.ts  # base URL + key: Nebius, OpenRouter
-    tools/
-      fetch-hn.ts         # Algolia + HN API
-      fetch-article.ts    # article text
-      github.ts           # repos, READMEs, deps, commits
-      store.ts            # profile, seen stories, runs, feedback
+    tools/                # the agent's tools only; the pipeline calls lib/ directly
+      read-state.ts       # Profile, settings, recent Digests, for questions
       propose-change.ts   # the agent's only write path: creates a Proposed change
-      send-telegram.ts
-    skills/
-      matching-rubric.md  # what counts as a specific link
+    prompts/
+      matching-rubric.md  # what counts as a specific link (read by the Deep match steps)
       output-formats.md   # improvement, project, lesson
-    subagents/
-      profile-builder/agent.ts
-      deep-matcher/agent.ts
     channels/
       telegram.ts         # allowlist, commands, feedback buttons
     schedules/
-      daily-digest.ts     # once a day, IANA time zone
+      tick.ts             # every 15 min: alerts, then start the daily Run when due
   evals/
     evals.config.ts
     matching.eval.ts      # ~20 labelled stories as an exported dataset
 ```
 
-**State:** eve's built-in state (`defineState`) lasts one session, and every schedule run starts a new session. So seen stories, runs, feedback and the profile live in an external store, accessed through `tools/store.ts`. The default is Upstash Redis: its free tier (500K commands a month, 250 MB) fits easily, and Upstash publishes an eve adapter (`@upstash/agentkit-eve`). Neon Postgres is the alternative if SQL is wanted.
+**State:** eve's built-in state (`defineState`) lasts one agent session, and scheduled work runs outside any session (ADR 0005). So seen stories, runs, feedback and the profile live in an external store, accessed through `lib/store.ts`. The default is Upstash Redis: its free tier (500K commands a month, 250 MB) fits easily. It is accessed with plain `@upstash/redis` (`Redis.fromEnv()`, mapping the Marketplace's variable names if they differ). `@upstash/agentkit-eve` is a set of memory, search and sandbox helpers, not a store. Neon Postgres is the alternative if SQL is wanted.
 
 **Business logic** lives in plain TypeScript under `agent/lib/`, so it survives eve upgrades and can be tested outside the agent loop.
 
@@ -340,16 +389,16 @@ hn-scout/
 | Proposed change | id, kind (stated / correction / setting / correction conflict / issue draft), before, after, Telegram message id, status (open / applied / cancelled / expired / superseded), created at | `agent` tools, profile builder (conflicts); Apply / Cancel buttons |
 | Profile change log | kind, before, after, applied at (newest 50) | Proposed change (Apply) |
 | Runtime settings | digest time, time zone, `repos`, `activeWithinMonths`, `includeForks`, `exclude`, `alertMinSeverity`; only values you set (missing = env default) | Proposed change (Apply) |
-| Seen story | HN id, title, URL, evaluated at, verdict (sent / skipped), output type | daily run |
-| Digest | date, item HN ids, sent at | daily run |
-| Run | started at, finished at, status (incl. `capped`), stories fetched, deep matches used, provider + model per slot, estimated cost | daily run |
+| Seen story | HN id, title, URL, evaluated at, verdict (sent / skipped), output type | daily run, only after its Digest is sent |
+| Digest | date, kind (scheduled / extra `/run`), item HN ids, Telegram message id, sent at | daily run |
+| Run | date, started by (tick / `/run`), attempt, window start and end, started at, finished at, status (`sent` / `capped` / `failed` / `onboarding`), error, stories fetched, deep matches used, provider + model per slot, estimated cost | daily run; `onboarding` by the first Profile build |
 | Watched dependency | repo, ecosystem, package name, version, source file | profile builder |
-| Alert record | canonical Advisory id, aliases, repo, sent or suppressed, Telegram message id, at | alert check |
+| Alert record | canonical Advisory id, aliases, repo, sent or suppressed, Telegram message id, at, missing since, withdrawal checked at (withdrawn or not) | alert check |
 | Feedback | HN id, Story title + URL, Output type, repo or interest, "why you" line, reaction (up / down / more), 👎 reason, Run id, Profile updated at, created at, updated at | Telegram buttons (incl. create issue) |
 | Daily spend | date (your time zone), spent in $, calls with unknown cost | every model call, through the provider layer |
 | Article snapshot | HN id, article text, top comments, saved at (only for Items with a Reaction; 90 days, max 200) | daily run, on first Reaction |
 
-Redis keys for the Profile and settings: `profile:stated` and `profile:inferred` (JSON), `profile:corrections` (hash, field `<repo>:<field>`), `profile:log` (list, trimmed to 50), `settings` (hash of values you set), `proposal:<id>` (JSON, 24 h TTL) and `proposal:open:<kind>` (id of the open one per kind).
+Redis keys for the Profile and settings: `profile:stated` and `profile:inferred` (JSON), `profile:corrections` (hash, field `<repo>:<field>`), `profile:log` (list, trimmed to 50), `settings` (hash of values you set), `proposal:<id>` (JSON, 24 h TTL) and `proposal:open:<kind>` (id of the open one per kind). For the tick: `digest:last` (date, status, attempts for the latest day), `run:lock` (held only while a Run is in progress: set with NX when it starts, deleted when it ends, with a TTL above the workflow's longest run in case it crashes) and `window:end` (where the next Run's window starts).
 
 ## Data sources and integrations
 
@@ -402,7 +451,7 @@ v1 succeeds if, after 2 weeks of daily use, at least half of the items are rated
 - **Frozen core (the gate):** ~20 real HN stories labelled by hand before launch, with a checked-in Profile fixture and the expected verdict (send / skip, which Output type), in `evals/matching.eval.ts`. It changes only when you promote a case by PR; an export script turns reacted Items into candidate cases to choose from. Reactions cannot replace it: they exist only for sent Stories, so they never catch under-sending.
 - **Rolling slice (a trend):** rebuilt on every eval run from reacted Items whose article snapshot still exists, against the current Profile. 👍 and More like this expect `send` with the same Output type; too generic and wrong expect `skip`; off-topic, already knew and a bare 👎 are left out.
 
-Assertions are deterministic where possible: verdict, Output type, the Item names a Profile project (or, for Worth reading, a listed interest), improvements name a file or a dependency from that repo's Profile entry, TLDR has at most 5 lines and both links. Two are LLM-judged by the `deepMatch` slot's model (a small cost per run): every claim is supported by the article, and the suggestion is not generic advice. The core runs with a fixed, checked-in set of Feedback examples (no eval Story may appear in it), plus a second pass with no examples, to show whether feedback helps.
+Assertions are deterministic where possible: verdict, Output type, the Item names a Profile project (or, for Worth reading, a listed interest), improvements name a file or a dependency from that repo's Profile entry, TLDR has at most 5 lines and both links. Two are LLM-judged by the `deepMatch` slot's model (a small cost per run): every claim is supported by the article, and the suggestion is not generic advice. eve's judge takes a custom model only through the experimental `decisionModel` factory. If that doesn't hold up, the two judged checks call the `deepMatch` model directly from the eval file and assert on its structured verdict. The core runs with a fixed, checked-in set of Feedback examples (no eval Story may appear in it), plus a second pass with no examples, to show whether feedback helps.
 
 ## Hosting and cost
 
@@ -414,27 +463,32 @@ Hosting is free on Vercel Hobby. Model costs depend on the selected provider and
 | --- | --- | --- |
 | Function invocations | 1M / month | a few thousand |
 | Fluid active CPU | 4 h / month | minutes (model calls are I/O wait, not CPU) |
-| Workflow events | 50K / month | about 3K–9K, depending on steps per run |
-| Function duration | 300 s per step | each deep match is its own step |
-| Schedules (beta) | every 15 min at most, starts within a 15-min window, 5,000 runs / billing period | ~2,900 runs / month (daily digest + 15-min alerts) |
+| Workflow events | 50K / month | about 2K–5K: the daily-run workflow is about 3 events per step, ~50 a Run (~1.5K a month), plus Profile builds and Conversation sessions; ticks start no session (one per tick would be 17K–52K) |
+| Function duration | 300 s per step | each deep match is its own workflow step; the prototype's sequential HN + 15 article fetches took 20–23 s |
+| Schedules (beta) | every 15 min at most, starts within a 15-min window, 5,000 runs / billing period (manual runs count too) | ~2,900 runs / month (one 15-minute tick) |
 
-Going over a Hobby allowance can pause the deployment, so the daily deep-match cap also protects hosting. Urgent alerts can run every 15 minutes on Hobby, with no external trigger and no Pro plan. Schedules is in beta, so re-check these limits before building. `eve dev` never fires schedules on its own; trigger them locally with `POST /eve/v1/dev/schedules/<name>`.
+Going over a Hobby allowance pauses the feature for about 30 days, so the deep-match cap and the no-session tick also protect hosting. Urgent alerts can run every 15 minutes on Hobby, with no external trigger and no Pro plan. Schedules is in beta, so re-check these limits before building. `eve dev` never fires schedules on its own; trigger them locally with `POST /eve/v1/dev/schedules/<name>`.
+
+**Deploy notes:**
+- Keep Deployment Protection on Standard, and register the Telegram webhook on the production alias, not on a deployment or preview URL.
+- Pin the exact eve version and run `eve build` in CI: eve shipped four minor versions in six days (1.2.0 to 1.5.0).
+- Bun is the package manager. eve's CLI runs on Node; `bun install`, `eve build` and `eve dev` work this way.
+- Leave `AI_GATEWAY_API_KEY` unset on Vercel: a non-empty key takes precedence over OIDC, even if it is invalid.
 
 **Model costs.** These reference figures are for the direct OpenAI API. Assumptions, measured in the matching-funnel prototype (#6) at low reasoning effort: about 80 stories a day filtered, ~4K tokens in and ~200 out per deep match (long articles are cut at ~10K tokens), and a weekly profile rebuild (a few cents a month). The default row runs every slot on `gpt-6-luna`. Other providers are priced from the built-in table or `LLM_<SLOT>_PRICE`.
 
 | Setup | Filter model | Deep-match model | Estimated cost / month |
 | --- | --- | --- | --- |
-| Default | gpt-6-luna | gpt-6-luna, max 15 a day | about $0.30 |
+| Default | gpt-6-luna | gpt-6-luna, max 15 per Run | about $0.30 |
 | More matches | gpt-6-luna | gpt-6-luna, 30 a day | about $0.55 |
-| Nano | gpt-5.4-nano | gpt-5.4-nano, max 15 a day | about $0.60 |
-| Mini deep match | gpt-6-luna | gpt-5.4-mini, max 15 a day | about $2 |
+| Mini deep match | gpt-6-luna | gpt-5.4-mini, max 15 per Run | about $2 |
 
-Prices per million tokens (input / cached input / output, standard tier, checked on OpenAI's pricing page on Nov 26, 2026): `gpt-6-luna` $0.10 / $0.01 / $0.50, `gpt-5.6-luna` $0.20 / $0.02 / $1.20, `gpt-5.4-nano` $0.20 / $0.02 / $1.25, `gpt-5.4-mini` $0.75 / $0.075 / $4.50. One `gpt-6-luna` deep match costs about $0.0005, one nano deep match about $0.0011, one mini deep match about $0.005. The $10 goal holds with room to spare on any of them.
+Prices per million tokens (input / cached input / cache write / output, standard tier, checked on OpenAI's pricing page on Nov 26, 2026): `gpt-6-luna` $0.10 / $0.01 / $0.125 / $0.50, `gpt-5.6-luna` $0.20 / $0.02 / $0.25 / $1.20, `gpt-5.4-mini` $0.75 / $0.075 / none / $4.50. Cache writes are billed on GPT-5.6 and later models. One `gpt-6-luna` deep match costs about $0.0005, one mini deep match about $0.005. The $10 goal holds with room to spare on any of them.
 
 What moves these numbers:
 
 - **Reasoning tokens:** reasoning is billed as output. Every slot defaults to effort `low`; the pre-launch eval run checks whether `none` is enough. Real token counts are logged in the Run record.
-- **Prompt caching:** OpenAI caches repeated prompt prefixes of 1,024+ tokens automatically, and eve sets a cache key per session. Only the profile and rubric prefix (~3K tokens) repeats, which saves under $1 a month here. v1 adds no manual cache settings.
+- **Prompt caching:** OpenAI caches repeated prompt prefixes of 1,024+ tokens automatically, and eve sets a cache key per session. Only the profile and rubric prefix (~3K tokens) repeats, which saves under $1 a month here. On GPT-5.6 and later models each cache write costs 1.25× input (about $0.0004 per write on `gpt-6-luna`). That is negligible, but the Cost cap counts it. v1 adds no manual cache settings.
 - **Batch API:** 50% off for a non-urgent daily digest. It needs direct calls outside eve's agent loop, and only some strategies support it. Out of v1; the capability flag stays in the provider interface.
 
 Sources: [OpenAI pricing](https://developers.openai.com/api/docs/pricing), [Vercel Hobby](https://vercel.com/docs/plans/hobby), [Vercel Schedules limits](https://vercel.com/docs/schedules/limits), [Workflows pricing](https://vercel.com/docs/workflows/pricing), [AI Gateway pricing](https://vercel.com/docs/ai-gateway/pricing).
@@ -445,7 +499,7 @@ v1 is one release, built straight through and delivered as soon as possible: abo
 
 | Release | Effort | Scope |
 | --- | --- | --- |
-| v1 | ~34–50 h | Core digest: local run with `eve dev`, LLM provider interface + direct OpenAI strategy, HN scout + 2-stage matching, digest arrives in Telegram (owner allowlist, HTML). Profile and state: GitHub profile builder, profile view and edit, Upstash store, `/profile` `/refresh` `/run` commands. Learning and actions: feedback buttons + learning, GitHub issues after approval, urgent dependency alerts on a 15-min schedule. Providers: Vercel AI Gateway and OpenAI-compatible strategies. Quality and launch: eval set, prompt tuning against it, deploy to Vercel Hobby, daily schedule live. |
+| v1 | ~34–50 h | Core digest: local run with `eve dev`, LLM provider interface + direct OpenAI strategy, the 15-minute tick + daily-run workflow, HN scout + 2-stage matching, digest arrives in Telegram (owner allowlist, HTML, direct Bot API). First deploy to Vercel Hobby right after, to measure Workflow events per tick and per Run before building further. Profile and state: GitHub profile builder, profile view and edit, Upstash store, `/profile` `/refresh` `/run` commands. Learning and actions: feedback buttons + learning, GitHub issues after approval, urgent dependency alerts on the 15-minute tick. Providers: Vercel AI Gateway and OpenAI-compatible strategies. Quality and launch: eval set, prompt tuning against it, production deploy to Vercel Hobby, tick live. |
 | Out of scope | — | WhatsApp channel; sources beyond HN (Reddit, newsletters, arXiv). |
 
 The scope is listed in build order, so the core digest can run end to end before the rest is added.
@@ -460,10 +514,12 @@ The biggest risk is generic, low-value suggestions; the quality rules and the ev
 | --- | --- | --- |
 | Suggestions are generic or wrong | you stop reading the digest | hard rule: name a repo + file or dependency, or the matched interest; eval set; drop items without a specific link |
 | eve changes between versions; Vercel Schedules is beta | rework, broken deploys | pin the eve version; keep business logic in plain TypeScript under `agent/lib/` |
-| A scheduled run fails and is not retried | missed digest | window since last successful run + dedupe; `/run` fallback; Run records show gaps |
+| A scheduled run fails and the platform does not retry it | missed digest | the tick retries a due Run up to 3 times a day; Stories marked seen only after the send; a Telegram line after the third failure; `/run` fallback; Run records show gaps |
+| Workflow events run out on Hobby | bot paused for about 30 days | the tick, workflows and alerts never start an agent session (ADR 0005); measure events per tick and per Run on the first deploy |
+| The workflow-from-plain-code pattern is undocumented in eve | breaks on an eve upgrade | pin eve, `eve build` in CI; fallback: deep matches as plain `generateText` calls with bounded concurrency and per-call timeouts in one function, which fits in 300 s |
 | Article pages block fetching or are paywalled | thin deep matches | fall back to title + HN comments; mark the item as "based on discussion" |
 | Schedule starts up to 15 min late on Hobby | digest arrives slightly late | acceptable for a daily digest |
-| Model costs creep up (reasoning tokens, more matches) | over budget | hard daily deep-match cap; daily Cost cap on all model spend ($0.30 default); low effort setting; per-run cost estimate; usage alerts |
+| Model costs creep up (reasoning tokens, more matches) | over budget | hard deep-match cap per Run; daily Cost cap on all model spend ($0.30 default); low effort setting; per-run cost estimate; usage alerts |
 | Switching LLM provider or model lowers quality | worse picks | run the eval set before changing the default; per-slot selection lets you switch one model slot at a time |
 | Anyone who finds the bot can talk to it | model budget spent by strangers | owner-only allowlist in the Telegram channel |
 | Profile goes stale | irrelevant picks | weekly rebuild; `/refresh` command; Corrections; a Proposed change when a rebuild disagrees with a Correction |
@@ -475,17 +531,18 @@ Listed roughly in build order.
 
 - [ ] Which GitHub handle, and which repos count (private, forks, archived, an activity cut-off)?
 - [ ] Digest hour and IANA time zone?
-- [ ] Run reliability: how v1 reaches ≥ 95% delivered days when failed schedule runs are not retried (a watchdog on the 15-min schedule?), how a run is made idempotent, and what `/run` does when today's digest was already sent.
+- [ ] First Hobby deploy, which the whole-system prototype could not test: real Workflow events per tick and per Run, OIDC inside schedule handlers, the Telegram webhook behind Deployment Protection, a deploy with direct OpenAI keys only (Vercel's eve page lists AI Gateway access as a prerequisite), article fetch success from Vercel egress, and `eve eval` under Bun + Node.
 - [ ] GitHub issue drafting: what goes into the draft, how it is approved or edited in Telegram, and which repo it lands in.
 - [ ] Setup guide: the full env var list, and recommended picks (model, price, context window per slot) for Nebius and OpenRouter on the OpenAI-compatible strategy.
 
 **Resolved**
 
+- [x] Run reliability and the shape of the daily Run? One 15-minute tick runs the alert check and starts the Run when it is past the digest time, today's Digest isn't sent and today has had fewer than 3 failures, which makes it the retry watchdog. Deep matches are durable steps in a standalone eve workflow, not subagent calls. Scheduled work never starts an agent session (ADR 0005). Stories are marked seen only after the send. `/run` after today's Digest runs a fresh window and may send a second Digest. The whole-system prototype (`prototype/whole-system`, #3) found and tested these, plus the alert severity, lockfile, baseline-size, Algolia-window and provider-layer corrections in sections 2, 7 and 8.
 - [x] Profile input and editing, and Runtime settings over Telegram? Everything goes through the `agent` slot as a Proposed change (before → after, Apply / Change / Cancel); `/profile` and `/settings` are read views. The Stated part is three free-text fields; LinkedIn/X text becomes a Proposed change and is not kept. Corrections are a separate layer that takes precedence over the Inferred part and survives rebuilds ([ADR 0003](docs/adr/0003-corrections-are-a-separate-layer-over-the-inferred-profile.md)); `/start` runs the first build. See sections 1 and 5 and #14.
-- [x] Which storage? Upstash Redis: eve has no built-in cross-run store, Upstash has an eve adapter, and the free tier fits. Neon if SQL is needed later.
+- [x] Which storage? Upstash Redis through plain `@upstash/redis`: eve has no built-in cross-run store, and the free tier fits. Neon if SQL is needed later.
 - [x] Deep-match settings on `gpt-6-luna`? Effort `low` in every slot (`LLM_<SLOT>_EFFORT`), compared once against `none` and `medium` on the eval set before launch. A daily Cost cap (`DAILY_COST_CAP_USD`, default $0.30, env) covers all model spend; when it is reached the Digest goes out partial with a footer line and other model calls are refused until midnight. See sections 3 and 7, and #7.
 - [x] Matching funnel? Points threshold 20 (~80 stories a day), the cheap filter keeps the top 15, deep match sends the best 5, about $0.30 a month on `gpt-6-luna`. Matching uses stated interests as well as repos, interest-only Stories become Worth reading Items, and same-topic Stories are merged. Precision against the Owner's labels was about 30%, so re-run the funnel once real interests are entered. See #6.
-- [x] How does eve store state between runs? It doesn't: `defineState` lasts one session and each schedule run is a new session. Cross-run state goes in our own store.
+- [x] How does eve store state between runs? It doesn't: `defineState` lasts one agent session, and scheduled work runs outside any session (ADR 0005). Cross-run state goes in our own store.
 - [x] Does eve's Telegram channel support inline buttons? Only for tool approvals and questions; feedback buttons are custom code via `reply_markup` + `onCallbackQuery`, inside the channel file (no separate webhook).
 - [x] Which LLM provider strategies ship? Direct OpenAI (default), Vercel AI Gateway, and one generic OpenAI-compatible strategy covering Nebius AI Studio and OpenRouter. Direct Anthropic was dropped: the Owner has an OpenAI key, not an Anthropic one, and Claude stays reachable through Gateway or OpenRouter.
 - [x] Provider config and defaults? Four model slots (`filter`, `deepMatch`, `profile`, `agent`) set by env vars: `LLM_PROVIDER` plus per-slot `LLM_<SLOT>_PROVIDER` / `_MODEL` / `_PRICE` / `_CONTEXT_WINDOW`. Every slot defaults to `gpt-6-luna` on OpenAI and Gateway (changed from `gpt-5.4-nano` after #6); OpenAI-compatible needs an explicit model per slot. See section 7.

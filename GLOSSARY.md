@@ -45,7 +45,7 @@ The second matching stage: a careful read of one Story's full text and comments 
 _Avoid_: Analysis, scoring, evaluation
 
 **Deep-match cap**:
-The most Stories that get a Deep match in one day; the Cheap filter keeps exactly that many.
+The most Stories that get a Deep match in one Run; the Cheap filter keeps exactly that many.
 _Avoid_: Limit, quota, top N
 
 ### Models
@@ -61,7 +61,7 @@ _Avoid_: Stage, step
 ### What the Owner receives
 
 **Digest**:
-The one Telegram message sent each day, holding up to five Items, or a short note that nothing matched.
+The Telegram message a Run sends, holding up to five Items, or a short note that nothing matched. Normally one a day; a `/run` after it can send a second.
 _Avoid_: Newsletter, report, summary
 
 **Item**:
@@ -95,8 +95,12 @@ A preference the Owner can change from Telegram without a redeploy, such as the 
 _Avoid_: Config, preference, option
 
 **Run**:
-One execution of the daily pipeline, from fetching Stories to sending (or failing to send) the Digest.
+One execution of the daily pipeline, from fetching Stories to sending (or failing to send) the Digest. Started by the Tick when due, or by `/run`.
 _Avoid_: Job, execution, batch
+
+**Tick**:
+The 15-minute scheduled check that runs the Urgent alert check, then starts the day's Run once the digest time has passed and today's Digest has not gone out. It is plain code and never starts an agent session.
+_Avoid_: Cron, heartbeat, daily schedule
 
 **Cost cap**:
 The most the deployment may spend on model calls in one day of the Owner's time zone, across every Model slot. Once it is reached, no model call starts until midnight; a Digest still goes out with what was found before it.
