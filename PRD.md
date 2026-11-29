@@ -59,7 +59,7 @@ All stories ship in v1.
 
 ## Functional requirements
 
-Eight components make up v1. GitHub issue drafting is in scope; its detailed design is still open (see Open questions).
+Eight components make up v1. Turning an Improvement into a GitHub issue is part of Feedback (section 6, Issue proposal).
 
 ### 1. Profile builder
 
@@ -147,13 +147,13 @@ Urgent alerts are not Digest items. They are separate messages, described in sec
 - Hard cap of 5 items. A day with no good match sends a one-line "nothing today" note.
 - Commands: `/start` (onboarding, below; once a Profile exists it shows `/profile`), `/profile` (show profile), `/settings` (show Runtime settings), `/refresh` (rebuild profile), `/run` (run the digest now, below). eve has no command registry for private chats, so the channel's `onMessage` handler routes them. They are also registered with BotFather `/setcommands` for the menu. `/run` and `/refresh` start the same workflows as the tick, with `start()`.
 - **`/run`.** It takes the same Run lock as the tick; if a Run is already in progress it replies "A Run is already in progress." Before today's Digest has gone out, it starts today's Run at once: the same Run the tick would start, and the manual retry after 3 failures. After today's Digest, it runs a fresh window, from where the last Run's window ended to 4 hours ago. If anything matches, it sends a second Digest; otherwise it replies "Nothing new since today's Digest at 07:02." That Run has its own deep-match cap (section 3) and counts against the day's Cost cap. The next scheduled Run's window starts where it ended.
-- **Conversation.** Any other message from you goes to the `agent` Model slot. It handles Profile and Runtime settings edits, questions about the Profile, settings and recent Digests ("why did you send the Postgres one?"), and GitHub issue drafts. It answers unrelated chat with one line saying what it is for, and never starts a Run or rebuild by itself: `/run` and `/refresh` stay explicit. When the daily cost cap is reached it replies with a fixed line; commands and buttons keep working.
-- **Proposed change.** The one way the bot changes anything on your behalf, reused by GitHub issue drafts:
+- **Conversation.** Any other message from you goes to the `agent` Model slot. It handles Profile and Runtime settings edits, questions about the Profile, settings and recent Digests ("why did you send the Postgres one?"), and Issue proposals for Improvement Items (section 6). It answers unrelated chat with one line saying what it is for, and never starts a Run or rebuild by itself: `/run` and `/refresh` stay explicit. When the daily cost cap is reached it replies with a fixed line; commands and buttons keep working.
+- **Proposed change.** The one way the bot changes anything on your behalf, reused by Issue proposals (section 6):
   - One message shows before → after for each field it touches, with ✅ Apply · ✏️ Change · ✖️ Cancel. `callback_data` carries its id.
   - ✏️ Change: you reply in text and the agent edits the same message in place.
   - Values are validated before Apply is offered: an IANA time zone, `HH:MM`, a repo that exists among the handle's public repos, a severity from the allowed set, the 1,500-character cap.
   - Apply first checks that every "before" value is still current. If one changed meanwhile (say a rebuild ran), it shows a fresh Proposed change instead of writing over it.
-  - It expires after 24 h; a newer one of the same kind replaces an open one. Tapping an expired one answers "expired, ask again".
+  - It expires after 24 h; a newer one of the same kind replaces an open one (for Issue proposals, one of the same Item). Tapping an expired one answers "expired, ask again".
 - **Runtime settings.** Stored in Upstash; each one takes its default from env until you set it. `/settings` lists each value and whether it is the default or set by you. You change them by asking the agent (a Proposed change); "reset X" removes your value so the default applies again.
 
   | Setting | Default (env) | Takes effect |
@@ -172,11 +172,19 @@ Urgent alerts are not Digest items. They are separate messages, described in sec
 
 ### 6. Feedback
 
-- Inline buttons per item: 👍, 👎, "more like this", and for improvements "create issue".
+- Inline buttons per item: 👍, 👎, "more like this", and for Improvements "Issue" (Issue proposal, below).
 - **One keyboard, one row per Item.** A Telegram message carries one inline keyboard, under the whole message. So the Digest stays one message, and its keyboard has one numbered row per Item (`1 👍 · 1 👎 · 1 More · 1 Issue`, with Issue only on Improvements). Any change to a row edits the whole keyboard (`editMessageReplyMarkup`), and the other rows stay as they are.
 - The buttons are custom: sent with `reply_markup` and handled in the channel's `onCallbackQuery` hook. eve's built-in buttons cover only tool approvals and questions. `callback_data` is limited to 64 bytes, so encode it compactly (e.g. `up:<hnId>`).
-- "Create issue" drafts a GitHub issue and creates it only after you tap approve.
-- **What each button means.** 👍 = a good, useful Item (the whole Item, not just its topic). 👎 = it should not have been sent; that Item's row is then replaced in place by an optional one-tap reason row: off-topic · too generic · wrong · already knew. More like this = 👍 plus "more on this subject". Each Item keeps one Reaction and the latest tap wins. A "create issue" tap on an Item with no Reaction records 👍 (it never overwrites one you set). No tap teaches nothing. Urgent alerts get no Reactions.
+- **Issue proposal.** The Issue button turns an Improvement into a GitHub issue, created only after you tap Apply. It is a Proposed change of kind `issue` (section 5). It needs `GITHUB_ISSUES_TOKEN`; without it the button is left out of the keyboard.
+  - **Start.** A tap on the Issue button, or a Conversation request that names an Improvement Item from a stored Digest ("make an issue from #2 today"). The Item must be at most 90 days old, the Article snapshot window; an older one answers "too old to draft". Free-form issues not tied to an Item are out of v1.
+  - **Draft.** One plain-code model call on the `agent` slot's model, with no agent session (a session per tap would cost Workflow events, ADR 0005). It reads the stored Item, its Article snapshot (saved when the draft starts if the Item has none yet, as it would on a first Reaction) and the repo's Inferred part with Corrections. Title: imperative, ≤ 80 characters. Body: What (the suggestion), Why this repo (grounded in its summary, stack and current focus), First steps (a 2–4 item checklist), Source (article and HN links), and a "Proposed by HN Scout" footer. No labels, assignees or milestones.
+  - **Shown** as a new message replying to the Digest: the repo, the title in bold, the body as escaped text in a `<blockquote>`, then ✅ Apply · ✏️ Change · ✖️ Cancel. ✏️ Change goes to the Conversation agent like any Proposed change and can rewrite the title, the body or the repo.
+  - **Checked before Apply is offered:** the title is not empty and ≤ 256 characters (GitHub's limit); the body is ≤ 4,000 characters, so the message fits Telegram's 4,096 (an over-long redraft comes back condensed, never cut off); the repo is in your current selection, exists, is public, is not archived and has issues enabled. The repo defaults to the Item's.
+  - **Several at once.** One open Issue proposal per Item, so proposals for different Items can be open together; a new one for the same Item replaces it.
+  - **Apply** takes an NX lock on the proposal and re-checks the repo (an issue has no "before" values to compare). It creates the issue, saves its repo, number and URL on the Item's Feedback record, edits the proposal message to "Created #42 in `repo`" with a link, and turns that Item's Issue button into a URL button (`1 #42`). If GitHub fails, the proposal stays open with the error shown, and Apply can be tapped again. Issue on an Item that already has an issue shows that issue and never drafts a second one. After Cancel or expiry the row keeps its Issue button.
+  - **Cost cap.** Drafts and ✏️ Change redrafts are refused at the cap with the fixed line; Apply on a proposal already shown still works.
+  - **Out of v1:** searching for similar existing issues, `eve eval` on drafts (they are judged by eye), and tracking the issue after it is created (a closed or deleted issue keeps its `#42` button).
+- **What each button means.** 👍 = a good, useful Item (the whole Item, not just its topic). 👎 = it should not have been sent; that Item's row is then replaced in place by an optional one-tap reason row: off-topic · too generic · wrong · already knew. More like this = 👍 plus "more on this subject". Each Item keeps one Reaction and the latest tap wins. An Issue tap on an Item with no Reaction records 👍 (it never overwrites one you set). No tap teaches nothing. Urgent alerts get no Reactions.
 - **How Reactions shape picks.** Recent Reactions go into the prompts as Feedback examples; the Profile is never changed by feedback ([ADR 0004](docs/adr/0004-learning-through-feedback-examples-only.md)).
 
   | Stage | Examples | Picked by | Fed by |
@@ -209,7 +217,7 @@ The pipeline never calls a model vendor directly. Every model call goes through 
   | `filter` | Cheap filter |
   | `deepMatch` | Deep match; also the judge model for `eve eval` |
   | `profile` | Profile builder |
-  | `agent` | root agent: Telegram conversation, `/profile` edits, issue drafts |
+  | `agent` | root agent: Telegram conversation, `/profile` edits; also Issue proposal drafts (one plain-code call, no session) |
 
   eve's compaction model stays at eve's default.
 
@@ -250,7 +258,7 @@ The pipeline never calls a model vendor directly. Every model call goes through 
   | What | Behaviour |
   | --- | --- |
   | Daily Run | partial Digest with a footer line, or a one-line note if the cap was reached before the Run; Run status `capped` (section 3) |
-  | Telegram conversation | fixed reply, no model call: "Daily cost cap ($0.30) reached; I'll answer again after midnight." `/profile`, feedback buttons and creating an already-approved issue keep working |
+  | Telegram conversation | fixed reply, no model call: "Daily cost cap ($0.30) reached; I'll answer again after midnight." `/profile`, feedback buttons and Apply on an Issue proposal already shown keep working; drafting a new Issue proposal gets the fixed reply |
   | Profile rebuild | the current Profile stays; the weekly rebuild moves to the first tick after midnight, `/refresh` gets the fixed reply, and a rebuild cut off by the cap is discarded, not saved half-done |
   | Urgent alerts | unaffected: they make no model calls |
 
@@ -350,7 +358,8 @@ hn-scout/
       github.ts           # repos, READMEs, dependency files, commits
       deps.ts             # manifests + lockfiles → Watched dependencies
       store.ts            # Upstash (@upstash/redis): profile, seen stories, runs, feedback, spend
-      proposals.ts        # Proposed change: store, validate, apply, expire (reused by issue drafts)
+      proposals.ts        # Proposed change: store, validate, apply, expire; Issue proposal drafting
+      github-issues.ts    # the only reader of GITHUB_ISSUES_TOKEN: repo checks for Issue proposals, issue creation
       settings.ts         # Runtime settings: env defaults + values set in Upstash
       profile.ts          # merges Stated part, Inferred part and Corrections for matching and /profile
       alerts.ts           # urgent alert check, the first step of each tick
@@ -386,19 +395,19 @@ hn-scout/
 | Profile: Stated part | Interests, Skip topics, Things to learn (free text, ≤ 1,500 chars each), updated at | Proposed change (Apply) |
 | Profile: Inferred part | GitHub handle, projects (repo, summary, stack, dependencies, current focus), built at | profile builder |
 | Correction | repo, field (summary / stack / current focus), value, inferred value it replaced, dormant flag, created at | Proposed change (Apply); dormant flag and removal by the profile builder |
-| Proposed change | id, kind (stated / correction / setting / correction conflict / issue draft), before, after, Telegram message id, status (open / applied / cancelled / expired / superseded), created at | `agent` tools, profile builder (conflicts); Apply / Cancel buttons |
+| Proposed change | id, kind (stated / correction / setting / correction conflict / issue), HN id (issue only), before, after, Telegram message id, status (open / applied / cancelled / expired / superseded), created at | `agent` tools, profile builder (conflicts); Apply / Cancel buttons |
 | Profile change log | kind, before, after, applied at (newest 50) | Proposed change (Apply) |
 | Runtime settings | digest time, time zone, `repos`, `activeWithinMonths`, `includeForks`, `exclude`, `alertMinSeverity`; only values you set (missing = env default) | Proposed change (Apply) |
 | Seen story | HN id, title, URL, evaluated at, verdict (sent / skipped), output type | daily run, only after its Digest is sent |
-| Digest | date, kind (scheduled / extra `/run`), item HN ids, Telegram message id, sent at | daily run |
+| Digest | date, kind (scheduled / extra `/run`), Items (HN id, title, article and HN URLs, Output type, repo or interest, body, "why you" line; full Items kept 90 days, ids kept for metrics), Telegram message id, sent at | daily run |
 | Run | date, started by (tick / `/run`), attempt, window start and end, started at, finished at, status (`sent` / `capped` / `failed` / `onboarding`), error, stories fetched, deep matches used, provider + model per slot, estimated cost | daily run; `onboarding` by the first Profile build |
 | Watched dependency | repo, ecosystem, package name, version, source file | profile builder |
 | Alert record | canonical Advisory id, aliases, repo, sent or suppressed, Telegram message id, at, missing since, withdrawal checked at (withdrawn or not) | alert check |
-| Feedback | HN id, Story title + URL, Output type, repo or interest, "why you" line, reaction (up / down / more), 👎 reason, Run id, Profile updated at, created at, updated at | Telegram buttons (incl. create issue) |
+| Feedback | HN id, Story title + URL, Output type, repo or interest, "why you" line, reaction (up / down / more), 👎 reason, issue (repo, number, URL), Run id, Profile updated at, created at, updated at | Telegram buttons; issue on Issue proposal Apply |
 | Daily spend | date (your time zone), spent in $, calls with unknown cost | every model call, through the provider layer |
 | Article snapshot | HN id, article text, top comments, saved at (only for Items with a Reaction; 90 days, max 200) | daily run, on first Reaction |
 
-Redis keys for the Profile and settings: `profile:stated` and `profile:inferred` (JSON), `profile:corrections` (hash, field `<repo>:<field>`), `profile:log` (list, trimmed to 50), `settings` (hash of values you set), `proposal:<id>` (JSON, 24 h TTL) and `proposal:open:<kind>` (id of the open one per kind). For the tick: `digest:last` (date, status, attempts for the latest day), `run:lock` (held only while a Run is in progress: set with NX when it starts, deleted when it ends, with a TTL above the workflow's longest run in case it crashes) and `window:end` (where the next Run's window starts).
+Redis keys for the Profile and settings: `profile:stated` and `profile:inferred` (JSON), `profile:corrections` (hash, field `<repo>:<field>`), `profile:log` (list, trimmed to 50), `settings` (hash of values you set), `proposal:<id>` (JSON, 24 h TTL) and `proposal:open:<kind>` (id of the open one per kind; Issue proposals use `proposal:open:issue:<hnId>`, one per Item). For the tick: `digest:last` (date, status, attempts for the latest day), `run:lock` (held only while a Run is in progress: set with NX when it starts, deleted when it ends, with a TTL above the workflow's longest run in case it crashes) and `window:end` (where the next Run's window starts).
 
 ## Data sources and integrations
 
@@ -417,7 +426,7 @@ Every integration is free except the LLM providers.
 | OpenAI API | default LLM provider: filtering, deep match, writing, profile | API key | pay per token |
 | Vercel AI Gateway | alternative LLM provider | Vercel OIDC, or BYOK with purchased credits | free tier (some models) / pay per token |
 | OpenAI-compatible endpoint (Nebius AI Studio, OpenRouter) | alternative LLM provider | base URL + API key | pay per token |
-| GitHub Issues API | creating approved issues | separate fine-grained token with Issues: write, so the read path stays read-only | free |
+| GitHub Issues API | creating issues from applied Issue proposals | optional `GITHUB_ISSUES_TOKEN`: fine-grained, Issues: write on All repositories (a selected-repos list would go stale as you add repos). Only `lib/github-issues.ts` reads it, so the read path stays read-only. Without it the Issue button is hidden | free |
 
 **WhatsApp:** out of scope for v1. The WhatsApp Business Cloud API needs a Meta business account, and a daily digest is business-initiated, so it would need an approved template each day and per-message fees.
 
@@ -441,7 +450,7 @@ v1 succeeds if, after 2 weeks of daily use, at least half of the items are rated
 | Metric | Target after 2 weeks | Measured by |
 | --- | --- | --- |
 | Useful rate | ≥ 50% of rated Items 👍 or More like this, and weeks 3–4 above weeks 1–2 | feedback buttons; shown weekly in Monday's Digest |
-| Actions taken | ≥ 1 a week | issues created through the "create issue" button (a lower bound: fixes and projects done outside the bot are not counted) |
+| Actions taken | ≥ 1 a week | issues created through Issue proposals, counted from the issue numbers on Feedback records (a lower bound: fixes and projects done outside the bot are not counted) |
 | Digest read rate | ≥ 5 of 7 days | days with any button tap (Telegram does not give bots read receipts) |
 | Run reliability | ≥ 95% of days delivered | Run records in storage |
 | Model cost | ≤ $10 a month | per-run cost estimate from token counts and provider prices, checked against the provider's usage dashboard |
@@ -532,11 +541,11 @@ Listed roughly in build order.
 - [ ] Which GitHub handle, and which repos count (forks, archived, an activity cut-off)? Private repos are out of v1 (#5).
 - [ ] Digest hour and IANA time zone?
 - [ ] First Hobby deploy, which the whole-system prototype could not test: real Workflow events per tick and per Run, OIDC inside schedule handlers, the Telegram webhook behind Deployment Protection, a deploy with direct OpenAI keys only (Vercel's eve page lists AI Gateway access as a prerequisite), article fetch success from Vercel egress, and `eve eval` under Bun + Node.
-- [ ] GitHub issue drafting: what goes into the draft, how it is approved or edited in Telegram, and which repo it lands in.
 - [ ] Setup guide: the full env var list, and recommended picks (model, price, context window per slot) for Nebius and OpenRouter on the OpenAI-compatible strategy.
 
 **Resolved**
 
+- [x] GitHub issue drafting? An Issue proposal: a Proposed change of kind `issue`, started from an Improvement Item up to 90 days old (Issue button or Conversation). One plain-code call on the `agent` slot's model drafts it; it lands in the Item's repo unless ✏️ Change moves it, and Apply creates it with an optional, separate `GITHUB_ISSUES_TOKEN` (Issues: write). Digests now store full Items for 90 days. See section 6 and #15.
 - [x] Run reliability and the shape of the daily Run? One 15-minute tick runs the alert check and starts the Run when it is past the digest time, today's Digest isn't sent and today has had fewer than 3 failures, which makes it the retry watchdog. Deep matches are durable steps in a standalone eve workflow, not subagent calls. Scheduled work never starts an agent session (ADR 0005). Stories are marked seen only after the send. `/run` after today's Digest runs a fresh window and may send a second Digest. The whole-system prototype (`prototype/whole-system`, #3) found and tested these, plus the alert severity, lockfile, baseline-size, Algolia-window and provider-layer corrections in sections 2, 7 and 8.
 - [x] Profile input and editing, and Runtime settings over Telegram? Everything goes through the `agent` slot as a Proposed change (before → after, Apply / Change / Cancel); `/profile` and `/settings` are read views. The Stated part is three free-text fields; LinkedIn/X text becomes a Proposed change and is not kept. Corrections are a separate layer that takes precedence over the Inferred part and survives rebuilds ([ADR 0003](docs/adr/0003-corrections-are-a-separate-layer-over-the-inferred-profile.md)); `/start` runs the first build. See sections 1 and 5 and #14.
 - [x] Which storage? Upstash Redis through plain `@upstash/redis`: eve has no built-in cross-run store, and the free tier fits. Neon if SQL is needed later.
