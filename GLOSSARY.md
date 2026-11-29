@@ -34,6 +34,10 @@ _Avoid_: Override, manual edit, pin
 A change the bot shows the Owner as before and after, with buttons to apply, revise or cancel; nothing it describes happens until the Owner applies it.
 _Avoid_: Draft, suggestion, confirmation
 
+**Issue proposal**:
+A Proposed change whose apply creates a GitHub issue in one of the Owner's repos. It always starts from an Improvement Item and shows the exact title, body and repo the issue will have.
+_Avoid_: Issue draft, ticket, task
+
 ### Matching
 
 **Cheap filter**:
