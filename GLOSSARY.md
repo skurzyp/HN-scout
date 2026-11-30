@@ -103,7 +103,7 @@ One execution of the daily pipeline, from fetching Stories to sending (or failin
 _Avoid_: Job, execution, batch
 
 **Tick**:
-The 15-minute scheduled check that runs the Urgent alert check, then starts the day's Run once the digest time has passed and today's Digest has not gone out. It is plain code and never starts an agent session.
+The 15-minute scheduled check that runs the Urgent alert check, then starts the day's Run once the digest time has passed and today's Digest has not gone out, trying again on later Ticks up to three times a day. It also starts the weekly Profile rebuild. It is plain code and never starts an agent session.
 _Avoid_: Cron, heartbeat, daily schedule
 
 **Cost cap**:
@@ -123,6 +123,10 @@ _Avoid_: Training data, few-shot, preference
 **Useful rate**:
 The share of Items with a Reaction that got 👍 or More like this, counted per week; the measure of whether learning works.
 _Avoid_: Hit rate, accuracy, satisfaction
+
+**Delivered day**:
+A day in the Owner's time zone on which that day's scheduled Digest went out, however late, including a "nothing today" note or a Digest cut short by the Cost cap. A second Digest from `/run` adds nothing. Days before the first Profile build don't count. Run reliability is the share of delivered days.
+_Avoid_: Uptime, success rate, on-time day
 
 **Eval set**:
 Stories with the verdict and Output type they should get, used to score matching before a prompt or model change: a frozen core labelled by hand, plus a rolling slice rebuilt from recent Reactions and scored separately.
