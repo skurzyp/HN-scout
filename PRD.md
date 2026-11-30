@@ -65,7 +65,7 @@ Eight components make up v1. Turning an Improvement into a GitHub issue is part 
 
 - **Input:** the GitHub handle (setup config), the selected repos (Runtime settings, see section 5), and the Stated part the Owner writes in Telegram (below).
 - Reads each repo through the GitHub REST API: README, languages, dependency files (manifests such as `package.json`, `pyproject.toml`, `requirements.txt`, `go.mod`, `Cargo.toml`, and their lockfiles; see section 8), last 30 commit messages.
-- Uses a fine-grained read-only token limited to public repositories (Contents: read, Metadata: read). The token is required in practice: without one GitHub allows 60 requests an hour, and about 10 repos use that up. Private repos are out of v1 (#5), so the token never needs private access.
+- Uses a fine-grained read-only token limited to public repositories (Contents: read, Metadata: read). The token (`GITHUB_READ_TOKEN`) is required, and the setup check fails a deploy without it: without one GitHub allows 60 requests an hour, and about 10 repos use that up. Private repos are out of v1 (#5), so the token never needs private access.
 - Produces a structured profile: per project a summary, stack, key dependencies with versions, and current focus inferred from recent commits (the **Inferred part**), plus your Stated part as you wrote it. Matching uses both: in the matching-funnel prototype (#6), only 2 of 22 Stories the Owner wanted touched a repo, and most were general AI and tech news that a repos-only profile scores at zero.
 - Refreshes weekly, on demand via `/refresh`, and straight after an applied change to a repo selection setting (`repos`, `activeWithinMonths`, `includeForks`, `exclude`), so the Profile and Watched dependencies follow the new selection at once.
 - **The weekly rebuild** is due once the last successful build is at least 7 days old, counted from that build's stored instant so a time zone change cannot skip it. The tick starts it at the first tick at or after 03:00 in your time zone, so it lands before the morning Digest. `/refresh` and a repo selection change also restart the 7 days. Retries follow the Run's rules (section 5): attempts count at start, up to 3 a day, then one line ("Weekly Profile rebuild failed 3 times: <error>. /refresh to try again."). Until a build succeeds, the current Profile and Watched dependencies stay in use. It has its own lock, separate from the Run lock; a Run reads the Profile once when it starts, so a rebuild that finishes mid-Run does not change that Run.
@@ -101,7 +101,7 @@ Eight components make up v1. Turning an Improvement into a GitHub issue is part 
 - Runs once a day. Fetches Stories via the Algolia HN search API (`search_by_date`, `tags=story`, `numericFilters` on `created_at_i` and `points`) from a window that **ends 4 hours before the Run** and starts where the last successful Run's window ended (about 24 h; longer after a missed day). The first Run takes the 24 h before that end.
 - **Why the 4-hour lag:** each Story is checked against the points threshold once. Algolia's points are live, but young Stories have not reached 20 yet. Among Stories that end at 20+ points, about 20% of those 0–2 h old and 60% of those 2–4 h old were already there at query time, against about 96% at 4–8 h. A window ending at Run time loses about 10–12 qualifying Stories a day.
 - `tags=story` already includes Show HN and Ask HN, so one query covers top stories, Show HN and Ask HN.
-- Points threshold defaults to 20 (configurable). That yields about 80 stories a day (55–100 in a 7-day sample, Nov 20–26, 2026). Raising it to 30 or 50 only dropped Stories the Owner wanted, and the cheap filter costs about $0.001 a day at this volume.
+- Points threshold defaults to 20 (`HN_POINTS_THRESHOLD`). That yields about 80 stories a day (55–100 in a 7-day sample, Nov 20–26, 2026). Raising it to 30 or 50 only dropped Stories the Owner wanted, and the cheap filter costs about $0.001 a day at this volume.
 - Skips stories already evaluated in earlier runs (dedupe by HN id), so overlapping windows are harmless.
 - **Seen only after the send.** A Run's Stories are recorded as seen only once its Digest has been sent, or the Run ended with nothing to send. If the Run fails, they stay unseen and the retry (section 5) evaluates them again. In the whole-system prototype, marking them before the send made the retry find 0 fresh Stories and send "Nothing matched today", which silently lost the day.
 - Top comments come from the official HN API: the first 10 live ids in a story's `kids` list (dead and deleted ids are skipped; about 1 in 6 is one), which are in ranked display order, fetched one request each. Algolia's items endpoint returns the whole tree in one request, but not in ranked order. It is the fallback.
@@ -110,7 +110,7 @@ Eight components make up v1. Turning an Improvement into a GitHub issue is part 
 
 1. **Cheap filter:** the filter model scores every story title + URL against the profile (projects and interests) in one batched call and keeps the top N, where N is the deep-match cap. This is a plain model call in the daily-run workflow, not an agent turn.
 2. **Deep match:** the deep-match model reads the full article and top 10 HN comments for each survivor, together with the profile, and decides whether there is a real, specific link to a project or a listed interest.
-    - **Hard cap per Run** on deep matches (default 15, configurable). This is a requirement, not a tuning knob: it bounds spend whichever model is selected. It counts per Run, not per day, so a `/run` after the day's Digest (section 5) still has deep matches to use. An evening `/run` covers about 11 h of Stories and can fill its cap. Spend stays bounded because each Story is evaluated only once across Runs, and the daily Cost cap (section 7) is the backstop. On the default `gpt-6-luna` at low reasoning effort a deep match costs about $0.0005 (about 4K tokens in, 200 out), but a larger model (or a long article with high reasoning effort) multiplies that. The daily Cost cap (section 7) catches what the count cap cannot.
+    - **Hard cap per Run** on deep matches (default 15, `DEEP_MATCH_CAP`). This is a requirement, not a tuning knob: it bounds spend whichever model is selected. It counts per Run, not per day, so a `/run` after the day's Digest (section 5) still has deep matches to use. An evening `/run` covers about 11 h of Stories and can fill its cap. Spend stays bounded because each Story is evaluated only once across Runs, and the daily Cost cap (section 7) is the backstop. On the default `gpt-6-luna` at low reasoning effort a deep match costs about $0.0005 (about 4K tokens in, 200 out), but a larger model (or a long article with high reasoning effort) multiplies that. The daily Cost cap (section 7) catches what the count cap cannot.
     - **Each deep match is its own durable step:** a `"use step"` call inside the daily-run workflow, a standalone `"use workflow"` function in `agent/lib/daily-run.ts` started with `start()` (from `eve/workflow/api`) by the tick and by `/run` (section 5). No step comes near Vercel Hobby's 300 s function limit. A failed step retries without redoing the others, and no agent session starts, so there is no extra model turn. It cannot be a subagent call: eve gives plain code (schedule and channel handlers) no way to call a subagent. eve's docs don't show this pattern. The whole-system prototype confirmed it with `eve build` and `eve dev`: the workflow must be a named export (`export default` is rejected), and an `agent/workflows/` directory is ignored.
     - Items without a specific link are dropped.
     - Stories about the same topic on the same day (e.g. three separate "PostgreSQL 19" posts) become one Item before ranking.
@@ -152,7 +152,7 @@ Urgent alerts are not Digest items. They are separate messages, described in sec
   - It splits a message over 4,096 characters only between Items or entries, never inside a tag. eve's own splitter can cut a tag, and eve's channel types lack `parse_mode`.
   - A 5-item digest is about 2.5K characters.
 - Hard cap of 5 items. A day with no good match sends a one-line "nothing today" note.
-- Commands: `/start` (onboarding, below; once a Profile exists it shows `/profile`), `/profile` (show profile), `/settings` (show Runtime settings), `/refresh` (rebuild profile), `/run` (run the digest now, below). eve has no command registry for private chats, so the channel's `onMessage` handler routes them. They are also registered with BotFather `/setcommands` for the menu. `/run` and `/refresh` start the same workflows as the tick, with `start()`.
+- Commands: `/start` (onboarding, below; once a Profile exists it shows `/profile`), `/profile` (show profile), `/settings` (show Runtime settings), `/refresh` (rebuild profile), `/run` (run the digest now, below). eve has no command registry for private chats, so the channel's `onMessage` handler routes them. They are also registered for the menu with `setMyCommands`, by the `setup:telegram` script (Self-hosting setup). `/run` and `/refresh` start the same workflows as the tick, with `start()`.
 - **`/run`.** It takes the same Run lock as the tick; if a Run is already in progress it replies "A Run is already in progress." Before today's Digest has gone out, it starts today's Run at once: the same Run the tick would start, and the manual retry after 3 failures. After today's Digest, it runs a fresh window, from where the last Run's window ended to 4 hours ago. If anything matches, it sends a second Digest; otherwise it replies "Nothing new since today's Digest at 07:02." That Run has its own deep-match cap (section 3) and counts against the day's Cost cap. The next scheduled Run's window starts where it ended. A `/run` is not a scheduled attempt: it never counts toward the tick's 3 and is never refused because of them. If it fails, the bot replies to the `/run` message with "Run failed: <error>" instead of the 3-failures line; if it crashes, the next tick sends that reply.
 - **Conversation.** Any other message from you goes to the `agent` Model slot. It handles Profile and Runtime settings edits, questions about the Profile, settings and recent Digests ("why did you send the Postgres one?"), and Issue proposals for Improvement Items (section 6). It answers unrelated chat with one line saying what it is for, and never starts a Run or rebuild by itself: `/run` and `/refresh` stay explicit. When the daily cost cap is reached it replies with a fixed line; commands and buttons keep working.
 - **Proposed change.** The one way the bot changes anything on your behalf, reused by Issue proposals (section 6):
@@ -165,24 +165,24 @@ Urgent alerts are not Digest items. They are separate messages, described in sec
 
   | Setting | Default (env) | Takes effect |
   | --- | --- | --- |
-  | digest time | `07:00` | next tick |
-  | time zone (IANA) | none, required at setup | next tick |
-  | `repos` | `all` (or an explicit list) | rebuild starts on Apply |
-  | `activeWithinMonths` | `12` (only with `all`) | rebuild starts on Apply |
-  | `includeForks` | `false` | rebuild starts on Apply |
-  | `exclude` | empty | rebuild starts on Apply |
-  | `alertMinSeverity` | `high` | next tick |
+  | digest time | `07:00` (`DIGEST_TIME`) | next tick |
+  | time zone (IANA) | none, required at setup (`TIME_ZONE`) | next tick |
+  | `repos` | `all` (or an explicit list) (`REPOS`) | rebuild starts on Apply |
+  | `activeWithinMonths` | `12` (only with `all`) (`ACTIVE_WITHIN_MONTHS`) | rebuild starts on Apply |
+  | `includeForks` | `false` (`INCLUDE_FORKS`) | rebuild starts on Apply |
+  | `exclude` | empty (`EXCLUDE`) | rebuild starts on Apply |
+  | `alertMinSeverity` | `high` (`ALERT_MIN_SEVERITY`) | next tick |
 
-  Model selection, effort and the daily cost cap are setup config, not Runtime settings (see section 7 and Hosting and cost).
-- **Onboarding.** Telegram does not let a bot write first, so nothing happens until you send `/start`. With no Profile yet, `/start` replies "building your profile from N repos…", runs the first build, sends `/profile`, then asks for Interests, Skip topics and Things to learn and offers the optional LinkedIn/X paste. Until the first build finishes, ticks skip the Digest; the Urgent alert baseline scan runs as soon as the build has produced Watched dependencies. Digests start at the next digest time after the build, even with an empty Stated part. If the first build finishes after today's digest time, today is marked done (an instant stored like a Digest's send time, so the same rule reads it), so the first Digest comes tomorrow. Without that marker, the tick's "at or past digest time, not sent today" rule would send one at the next tick, on the evening of `/start` (seen in the prototype). While Interests are empty, each Digest ends with a one-line nudge to add them.
-- **Access:** the bot answers only your Telegram user id (allowlist in `onMessage`) and ignores everyone else. eve's default answers any private message, which would let anyone who finds the bot spend your model budget.
+  Model selection, effort and the daily cost cap are setup config, not Runtime settings (see section 7 and Hosting and cost). Every env var is listed under Self-hosting setup.
+- **Onboarding.** Telegram does not let a bot write first, so nothing happens until you send `/start`. With no Profile yet, `/start` first sends the setup summary (Self-hosting setup), then replies "building your profile from N repos…", runs the first build, sends `/profile`, then asks for Interests, Skip topics and Things to learn and offers the optional LinkedIn/X paste. Until the first build finishes, ticks skip the Digest; the Urgent alert baseline scan runs as soon as the build has produced Watched dependencies. Digests start at the next digest time after the build, even with an empty Stated part. If the first build finishes after today's digest time, today is marked done (an instant stored like a Digest's send time, so the same rule reads it), so the first Digest comes tomorrow. Without that marker, the tick's "at or past digest time, not sent today" rule would send one at the next tick, on the evening of `/start` (seen in the prototype). While Interests are empty, each Digest ends with a one-line nudge to add them.
+- **Access:** the bot answers only your Telegram user id (allowlist in `onMessage`) and ignores everyone else. eve's default answers any private message, which would let anyone who finds the bot spend your model budget. An ignored message logs the sender's user id, so a wrong `TELEGRAM_OWNER_ID` can be found.
 
 ### 6. Feedback
 
 - Inline buttons per item: 👍, 👎, "more like this", and for Improvements "Issue" (Issue proposal, below).
 - **One keyboard, one row per Item.** A Telegram message carries one inline keyboard, under the whole message. So the Digest stays one message, and its keyboard has one numbered row per Item (`1 👍 · 1 👎 · 1 More · 1 Issue`, with Issue only on Improvements). Any change to a row edits the whole keyboard (`editMessageReplyMarkup`), and the other rows stay as they are.
 - The buttons are custom: sent with `reply_markup` and handled in the channel's `onCallbackQuery` hook. eve's built-in buttons cover only tool approvals and questions. `callback_data` is limited to 64 bytes, so encode it compactly (e.g. `up:<hnId>`).
-- **Issue proposal.** The Issue button turns an Improvement into a GitHub issue, created only after you tap Apply. It is a Proposed change of kind `issue` (section 5). It needs `GITHUB_ISSUES_TOKEN`; without it the button is left out of the keyboard. When the token is set, startup calls `GET /user` with it once and refuses to start if GitHub rejects the token (401) or it belongs to an account other than the GitHub handle. If GitHub can't be reached, startup only logs a warning. A fine-grained token's permissions can't be read in advance, so a missing Issues: write shows up on the first Apply as a 403.
+- **Issue proposal.** The Issue button turns an Improvement into a GitHub issue, created only after you tap Apply. It is a Proposed change of kind `issue` (section 5). It needs `GITHUB_ISSUES_TOKEN`; without it the button is left out of the keyboard. When the token is set, the Setup check calls `GET /user` with it and fails the deploy if GitHub rejects the token (401) or it belongs to an account other than the GitHub handle. If GitHub can't be reached, the check only warns. A fine-grained token's permissions can't be read in advance, so a missing Issues: write shows up on the first Apply as a 403.
   - **Start.** A tap on the Issue button, or a Conversation request that names an Improvement Item from a stored Digest ("make an issue from #2 today"). The Item must be at most 90 days old, the Article snapshot window; an older one answers "too old to draft". Free-form issues not tied to an Item are out of v1.
   - **Draft.** One plain-code model call on the `agent` slot's model, with no agent session (a session per tap would cost Workflow events, ADR 0005). It reads the stored Item, its Article snapshot (saved when the draft starts if the Item has none yet, as it would on a first Reaction) and the repo's Inferred part with Corrections. Title: imperative, ≤ 80 characters. Body: What (the suggestion), Why this repo (grounded in its summary, stack and current focus), First steps (a 2–4 item checklist), Source (article and HN links), and a "Proposed by HN Scout" footer. No labels, assignees or milestones.
   - **Shown** as a new message replying to the Digest: the repo, the title in bold, the body as escaped text in a `<blockquote>`, then ✅ Apply · ✏️ Change · ✖️ Cancel. ✏️ Change goes to the Conversation agent like any Proposed change and can rewrite the title, the body or the repo.
@@ -270,7 +270,7 @@ The pipeline never calls a model vendor directly. Every model call goes through 
   | Urgent alerts | unaffected: they make no model calls |
 
   No budget is held back for the Digest: the cap resets at midnight, well before the digest time, and the one-line note covers the rare day it is used up first.
-- **Startup validation:** the app refuses to start if a selected provider's key or base URL is missing, if an OpenAI-compatible slot has no model, or if `deepMatch` or `agent` runs on OpenAI-compatible without `LLM_<SLOT>_CONTEXT_WINDOW`. Those two slots run inside eve's agent loop, and eve fails a turn when the model is not in the Gateway catalog and its context window is unknown.
+- **Setup check:** the build fails the deploy (Self-hosting setup) if a selected provider's key or base URL is missing, if an OpenAI-compatible slot has no model, or if `deepMatch` or `agent` runs on OpenAI-compatible without `LLM_<SLOT>_CONTEXT_WINDOW`. Those two slots run inside eve's agent loop, and eve fails a turn when the model is not in the Gateway catalog and its context window is unknown.
 - **One interface, two uses:** each strategy provides a plain completion call (used by the Cheap filter, the Deep match steps and the Profile builder) and the model value that eve's `agent.ts` expects. eve's `model` field takes a Gateway string or any AI SDK language model, and the same value works in a plain AI SDK `generateText` call, so one model value per strategy serves both uses. The OpenAI-compatible strategy uses `@ai-sdk/openai-compatible` with `supportsStructuredOutputs: true`. Without that flag the SDK quietly downgrades strict `json_schema` to `json_object`. The prototype confirmed all three strategies send strict structured output and the effort on the wire.
 - **Capabilities in v1:** each strategy provides the model value, plain completion, structured output (the cheap filter and deep match return JSON) and reasoning effort (passed through best-effort on OpenAI-compatible). Prompt caching is whatever eve does automatically inside the agent loop; pipeline calls add no cache markers (OpenAI still caches long prefixes on its own). The batch API is out of v1; its capability flag stays in the interface so it can be added later.
 - **Pricing:** a built-in table holds per-million-token prices for `gpt-6-luna`, `gpt-5.6-luna` and `gpt-5.4-mini` under both id formats; `gpt-5.4-nano` is deprecated and left out.
@@ -278,7 +278,7 @@ The pipeline never calls a model vendor directly. Every model call goes through 
   - **Reasoning counted once.** OpenAI's output count already includes reasoning tokens, so they are not added again.
   - **Gaps priced as input.** `@ai-sdk/openai-compatible` reports no cache writes, so on that strategy writes are priced as plain input, a small undercount that is accepted.
 
-  Any other model takes `LLM_<SLOT>_PRICE`, and its cached input and cache writes are priced at the input rate. Without a known price, startup logs a warning that names the slots the Cost cap cannot cover, and the Run records the cost as unknown; the deep-match cap still bounds deep-match spend. Prices feed the per-run cost estimate and the daily cost cap.
+  Any other model takes `LLM_<SLOT>_PRICE`, and its cached input and cache writes are priced at the input rate. Without a known price, the Setup check warns and names the slots the Cost cap cannot cover, and the Run records the cost as unknown; the deep-match cap still bounds deep-match spend. Prices feed the per-run cost estimate and the daily cost cap.
 - **Switching is measured:** changing a provider or model changes output quality, so the eval set runs before a new default is adopted.
 
 ### 8. Urgent alerts
@@ -433,8 +433,8 @@ Every integration is free except the LLM providers.
 | Article pages | full text for the deep match | none | free |
 | OSV.dev API | Advisories for Watched dependencies (`querybatch`, `vulns/{id}`) | none (no rate limit stated) | free |
 | GitHub Advisory Database | fallback Advisory source when OSV fails | the same public-read token | free |
-| GitHub REST API | repos, READMEs, dependency files, commits | fine-grained read-only token (Contents: read, Metadata: read); required in practice, unauthenticated limit is 60 requests / hour | free |
-| Telegram Bot API | digest delivery, commands, inline buttons (webhook) | bot token from BotFather | free |
+| GitHub REST API | repos, READMEs, dependency files, commits | `GITHUB_READ_TOKEN`: fine-grained read-only token (Contents: read, Metadata: read); required, unauthenticated limit is 60 requests / hour | free |
+| Telegram Bot API | digest delivery, commands, inline buttons (webhook) | `TELEGRAM_BOT_TOKEN` from BotFather; `TELEGRAM_WEBHOOK_SECRET_TOKEN` on every webhook call | free |
 | Upstash Redis (Vercel Marketplace) | profile, seen stories, runs, feedback | Marketplace integration | free tier |
 | OpenAI API | default LLM provider: filtering, deep match, writing, profile | API key | pay per token |
 | Vercel AI Gateway | alternative LLM provider | Vercel OIDC, or BYOK with purchased credits | free tier (some models) / pay per token |
@@ -492,7 +492,7 @@ Hosting is free on Vercel Hobby. Model costs depend on the selected provider and
 Going over a Hobby allowance pauses the feature for about 30 days, so the deep-match cap and the no-session tick also protect hosting. Urgent alerts can run every 15 minutes on Hobby, with no external trigger and no Pro plan. Schedules is in beta, so re-check these limits before building. `eve dev` never fires schedules on its own; trigger them locally with `POST /eve/v1/dev/schedules/<name>`.
 
 **Deploy notes:**
-- Keep Deployment Protection on Standard, and register the Telegram webhook on the production alias, not on a deployment or preview URL.
+- Keep Deployment Protection on Standard, and register the Telegram webhook on the production alias, not on a deployment or preview URL (`setup:telegram` does this).
 - Pin the exact eve version and run `eve build` in CI: eve shipped four minor versions in six days (1.2.0 to 1.5.0).
 - Bun is the package manager. eve's CLI runs on Node; `bun install`, `eve build` and `eve dev` work this way.
 - Leave `AI_GATEWAY_API_KEY` unset on Vercel: a non-empty key takes precedence over OIDC, even if it is invalid.
@@ -515,13 +515,120 @@ What moves these numbers:
 
 Sources: [OpenAI pricing](https://developers.openai.com/api/docs/pricing), [Vercel Hobby](https://vercel.com/docs/plans/hobby), [Vercel Schedules limits](https://vercel.com/docs/schedules/limits), [Workflows pricing](https://vercel.com/docs/workflows/pricing), [AI Gateway pricing](https://vercel.com/docs/ai-gateway/pricing).
 
+## Self-hosting setup
+
+Each Owner runs their own deployment (#5). Everything below is Setup config: it lives in env vars, and changing it takes a redeploy. The Runtime settings variables only give the defaults that the Owner can change later from Telegram (section 5).
+
+**Env vars**
+
+| Variable | Required | Default | Read by |
+| --- | --- | --- | --- |
+| `TELEGRAM_BOT_TOKEN` | yes | — | eve's Telegram channel, `lib/telegram.ts` |
+| `TELEGRAM_WEBHOOK_SECRET_TOKEN` | yes | — (`openssl rand -hex 32`) | eve's Telegram channel, which rejects any webhook call without it in the `x-telegram-bot-api-secret-token` header; `setup:telegram` |
+| `TELEGRAM_OWNER_ID` | yes | — | the channel's allowlist; `lib/telegram.ts` sends to this chat |
+| `GITHUB_HANDLE` | yes | — | Profile builder; the `GITHUB_ISSUES_TOKEN` check |
+| `GITHUB_READ_TOKEN` | yes | — | Profile builder; the alert check (re-check before send, GHSA fallback) |
+| `GITHUB_ISSUES_TOKEN` | no | unset: no Issue button | `lib/github-issues.ts` only (section 6) |
+| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | yes | — | the store, through `Redis.fromEnv()`, which also accepts the `KV_REST_API_URL` and `KV_REST_API_TOKEN` that the Vercel Marketplace integration adds |
+| `LLM_PROVIDER` | no | `openai` | provider layer (section 7) |
+| `LLM_<SLOT>_PROVIDER`, `_MODEL`, `_PRICE`, `_CONTEXT_WINDOW`, `_EFFORT` | see section 7 | see section 7 | provider layer |
+| `OPENAI_API_KEY` | when a slot uses `openai` | — | provider layer |
+| `AI_GATEWAY_API_KEY` | only off Vercel, when a slot uses `gateway` | — | provider layer |
+| `OPENAI_COMPATIBLE_BASE_URL`, `OPENAI_COMPATIBLE_API_KEY` | when a slot uses `openai-compatible` | — | provider layer |
+| `DAILY_COST_CAP_USD` | no | `0.30` (`0` turns it off) | provider layer, `agent` hooks |
+| `HN_POINTS_THRESHOLD` | no | `20` | HN scout |
+| `DEEP_MATCH_CAP` | no | `15` | Cheap filter and Deep match |
+| `TIME_ZONE` | yes | — | Runtime settings (default) |
+| `DIGEST_TIME` | no | `07:00` | Runtime settings (default) |
+| `REPOS` | no | `all`, or comma-separated repo names | Runtime settings (default) |
+| `ACTIVE_WITHIN_MONTHS` | no | `12` | Runtime settings (default) |
+| `INCLUDE_FORKS` | no | `false` | Runtime settings (default) |
+| `EXCLUDE` | no | empty; comma-separated repo names | Runtime settings (default) |
+| `ALERT_MIN_SEVERITY` | no | `high` (`high` or `critical`) | Runtime settings (default) |
+
+- **`TIME_ZONE`, not `TZ`:** `TZ` would change how Node reads every local date. It is required at deploy time because the first Profile build already needs it: the Cost cap's day and the "today is done" marker are counted in it. A UTC default would quietly send the Digest at the wrong hour. After setup it is an ordinary Runtime setting.
+- **`GITHUB_READ_TOKEN` is required**, not just recommended. Unauthenticated, GitHub allows 60 requests an hour; one build of about 10 repos uses that up, and the alert check needs requests too.
+- **Code constants:** every other number in this PRD stays in code: 5 alerts per tick, quiet hours from 22:00, 3 attempts a day, the 6 h and 24 h outage thresholds, the Feedback example counts and the 90-day windows. They are tied to Telegram limits or tuned against the eval set. The points threshold and the deep-match cap are the two exceptions: the first changes what reaches the Cheap filter, the second is the main cost lever (see "More matches" under Hosting and cost).
+- **`.env.example`** ships in the repo: every variable, grouped as above, marked required or optional, with its default.
+
+**Setup check.** On Vercel, an app that throws at startup fails out of sight: the webhook returns 500s, the tick fails silently, and Hobby keeps logs for only an hour. So one `checkSetup()` runs where a failure is visible, in the build, and a failed check stops the deploy while the previous deployment keeps serving.
+
+- **When it runs:**
+  - In the build (`bun run check && eve build`). On preview builds (`VERCEL_ENV=preview`), failures are reported as warnings, so a branch push doesn't fail over env vars scoped to Production.
+  - At module load, static part only, so `eve dev` fails fast too.
+  - Its findings feed the first `/start` summary (below).
+- **Static checks:**
+  - Every required variable is present.
+  - `TIME_ZONE` is a valid IANA zone and `DIGEST_TIME` is `HH:MM`.
+  - `HN_POINTS_THRESHOLD`, `DEEP_MATCH_CAP` and `ACTIVE_WITHIN_MONTHS` are positive integers, and `DAILY_COST_CAP_USD` is a number ≥ 0.
+  - `INCLUDE_FORKS` is a boolean, and `ALERT_MIN_SEVERITY` is `high` or `critical`.
+  - Section 7's rules hold: each selected provider has its key or base URL, every OpenAI-compatible slot has a model, `deepMatch` and `agent` on OpenAI-compatible have `_CONTEXT_WINDOW`, and every `_PRICE` reads as `<in>/<out>`.
+- **Live checks:**
+  - Telegram `getMe`, and Upstash `PING`.
+  - `GITHUB_READ_TOKEN` with `GET /user`, and `GITHUB_HANDLE` with `GET /users/{handle}`.
+  - `GITHUB_ISSUES_TOKEN`, as in section 6.
+  - Each selected provider's free models listing: `GET /v1/models` on OpenAI, `GET {base}/models` on OpenAI-compatible. It also confirms that every `LLM_<SLOT>_MODEL` is in that catalog.
+
+  The Gateway gets no live check, because OIDC isn't available at build time.
+- **Fails the deploy:** a missing or malformed variable, a 401 from any service, an unknown handle (404), or a model id that isn't in the provider's catalog.
+- **Only warns:**
+  - a service that can't be reached;
+  - slots with no known price, which the Cost cap can't cover;
+  - no `GITHUB_ISSUES_TOKEN`, so the Issue button is hidden;
+  - a webhook (`getWebhookInfo`) that doesn't point at this project's production URL.
+- **First `/start`.** Before "building your profile from N repos…", the bot sends one setup summary:
+  - the handle, with its public repo count and how many are selected;
+  - the provider and model for each slot, and whether its price is known;
+  - the Cost cap;
+  - the time zone and digest time;
+  - whether the Issue button is on.
+- **A wrong `TELEGRAM_OWNER_ID`** can't show up in the chat, since the bot stays silent to everyone else. An ignored message logs the sender's user id, and the guide points there.
+
+**Setup guide.** `docs/self-hosting.md` goes from fork to first Digest:
+
+1. Fork the repo.
+2. Create the bot with BotFather and copy its token, then get your numeric Telegram user id.
+3. Create the fine-grained GitHub read token (public repositories; Contents: read, Metadata: read). If you want the Issue button, also create the issues token (Issues: write, All repositories).
+4. Get a model key: OpenAI by default, or Nebius or OpenRouter with the picks below.
+5. On Vercel:
+   - import the fork;
+   - add Upstash Redis from the Marketplace, whose env vars arrive on their own;
+   - fill in the rest from `.env.example`;
+   - generate the webhook secret with `openssl rand -hex 32`;
+   - deploy. The setup check lists any problem in the build log.
+6. Run `bun run setup:telegram <production-url>`. It does three things:
+   - calls `setWebhook` on `<production-url>/eve/v1/telegram` with the secret token and `allowed_updates` set to `message` and `callback_query`;
+   - calls `setMyCommands`, so no BotFather `/setcommands` step is needed;
+   - prints `getWebhookInfo`.
+7. Send `/start`. The first Digest comes at the next digest time after the first build.
+
+A short closing section covers local development with `eve dev`. v1 has no interactive setup wizard: there is one Owner, and a wizard would be one more thing to keep in step with the guide.
+
+**Recommended picks on the OpenAI-compatible strategy.** These were checked on 2026-11-29 against OpenRouter's models API and Nebius's model pages. Prices are per million tokens: input / cached input / output. Context windows are rounded down, which only makes eve compact a little earlier.
+
+| Endpoint | Slots | `LLM_<SLOT>_MODEL` | Price | `_PRICE` | `_CONTEXT_WINDOW` | `_EFFORT` |
+| --- | --- | --- | --- | --- | --- | --- |
+| OpenRouter, `https://openrouter.ai/api/v1` | all | `openai/gpt-6-luna` | $0.10 / $0.01 / $0.50 | `0.10/0.50` | `1000000` | `low`; `agent`: `none` |
+| OpenRouter | `deepMatch` upgrade | `openai/gpt-5.4-mini` | $0.75 / $0.075 / $4.50 | `0.75/4.50` | `400000` | `low` |
+| Nebius Token Factory, `https://api.tokenfactory.nebius.com/v1/` | all | `zai-org/GLM-5.3-Flash` | $0.15 / $0.03 / $0.50 | `0.15/0.50` | `1000000` | `low` |
+| Nebius | `deepMatch` upgrade | `zai-org/GLM-5.3` | $1.40 / $0.26 / $4.40 | `1.40/4.40` | `1000000` | `low` |
+
+- **Cost:** from about $0.40 a month (OpenRouter, luna everywhere) to about $4.50 (Nebius, with GLM-5.3 for deep match). All of them fit the $10 goal and the Cost cap.
+- **Effort must be set.** The GLM models default to `max` and can't turn reasoning off, and reasoning is billed as output.
+- **`agent` on luna gets effort `none`**, because `gpt-6-luna` calls functions over Chat Completions only at `none` (section 7).
+- **`_PRICE` stays `<in>/<out>`.** Cached input is then priced at the full input rate. That overcounts, so the Cost cap trips early, never late.
+- **Left out:**
+  - MiniMax-M3 on Nebius: it lists no effort values, so it may run at `max`.
+  - Open-weight models on OpenRouter: tool and `json_schema` support varies by host there. Enforcing it needs `provider.require_parameters`, a request-body field the generic strategy doesn't send. Every host that serves `gpt-6-luna` supports both.
+- **Not yet tried with a live key:** strict `json_schema` on Nebius, the `reasoning_effort` field on OpenRouter, and luna with tools at `none` on OpenRouter. One live call per pick is part of the first Hobby deploy (open questions).
+
 ## Milestones and roadmap
 
 v1 is one release, built straight through and delivered as soon as possible: about 34–50 h of focused work, with no usage gate partway.
 
 | Release | Effort | Scope |
 | --- | --- | --- |
-| v1 | ~34–50 h | Core digest: local run with `eve dev`, LLM provider interface + direct OpenAI strategy, the 15-minute tick + daily-run workflow, HN scout + 2-stage matching, digest arrives in Telegram (owner allowlist, HTML, direct Bot API). First deploy to Vercel Hobby right after, to measure Workflow events per tick and per Run before building further. Profile and state: GitHub profile builder, profile view and edit, Upstash store, `/profile` `/refresh` `/run` commands. Learning and actions: feedback buttons + learning, GitHub issues after approval, urgent dependency alerts on the 15-minute tick. Providers: Vercel AI Gateway and OpenAI-compatible strategies. Quality and launch: eval set, prompt tuning against it, production deploy to Vercel Hobby, tick live. |
+| v1 | ~34–50 h | Core digest: local run with `eve dev`, LLM provider interface + direct OpenAI strategy, the 15-minute tick + daily-run workflow, HN scout + 2-stage matching, digest arrives in Telegram (owner allowlist, HTML, direct Bot API). First deploy to Vercel Hobby right after, to measure Workflow events per tick and per Run before building further. Profile and state: GitHub profile builder, profile view and edit, Upstash store, `/profile` `/refresh` `/run` commands. Learning and actions: feedback buttons + learning, GitHub issues after approval, urgent dependency alerts on the 15-minute tick. Providers: Vercel AI Gateway and OpenAI-compatible strategies. Quality and launch: eval set, prompt tuning against it, setup check, `.env.example`, `setup:telegram` and `docs/self-hosting.md`, production deploy to Vercel Hobby, tick live. |
 | Out of scope | — | WhatsApp channel; sources beyond HN (Reddit, newsletters, arXiv). |
 
 The scope is listed in build order, so the core digest can run end to end before the rest is added.
@@ -554,11 +661,11 @@ Listed roughly in build order.
 
 - [ ] Which GitHub handle, and which repos count (forks, archived, an activity cut-off)? Private repos are out of v1 (#5).
 - [ ] Digest hour and IANA time zone?
-- [ ] First Hobby deploy, which the whole-system prototype could not test: real Workflow events per tick and per Run, OIDC inside schedule handlers, the Telegram webhook behind Deployment Protection, a deploy with direct OpenAI keys only (Vercel's eve page lists AI Gateway access as a prerequisite), article fetch success from Vercel egress, and `eve eval` under Bun + Node.
-- [ ] Setup guide: the full env var list, and recommended picks (model, price, context window per slot) for Nebius and OpenRouter on the OpenAI-compatible strategy.
+- [ ] First Hobby deploy, which the whole-system prototype could not test: real Workflow events per tick and per Run, OIDC inside schedule handlers, the Telegram webhook behind Deployment Protection, a deploy with direct OpenAI keys only (Vercel's eve page lists AI Gateway access as a prerequisite), article fetch success from Vercel egress, `eve eval` under Bun + Node, and one live call per recommended OpenAI-compatible pick (strict `json_schema`, tools, effort) before the picks count as verified.
 
 **Resolved**
 
+- [x] Setup config and self-hosting guide? Every env var is named in one table with its default and reader: `TELEGRAM_OWNER_ID`, `GITHUB_HANDLE`, `GITHUB_READ_TOKEN` (required, a deploy without it fails), eve's own Telegram names, `Redis.fromEnv()` for Upstash, and the Runtime settings defaults (`TIME_ZONE` required). Only the points threshold and the deep-match cap become env-tunable. One setup check runs in the build, so a bad config fails the deploy instead of a silent runtime crash, and the first `/start` sends a setup summary. The guide runs from fork to first Digest, with a `.env.example` and a `setup:telegram` script (webhook and commands) but no wizard. Recommended Nebius and OpenRouter picks per slot, not yet tried with a live key. See Self-hosting setup and #34.
 - [x] Run reliability details? Days are judged by stored instants read in the current time zone, so a time zone change never skips or doubles a Digest. Attempts count at start (3 a day), the Run lock holds the Run id with a 30 min TTL and is checked before the send, and the send is at-least-once. `/run` sits outside the attempt count and its failures come back as a reply. 6 h without a successful alert check, for any cause, sends one notice, a Digest footer while it lasts and one recovery line; 24 h on the GHSA fallback adds a Digest footer only. A stopped tick or unreachable Upstash is an accepted risk that heals on the next working tick. The weekly rebuild runs at 03:00 once the last build is 7 days old, with the same retry rules. A delivered day is any day whose scheduled Digest went out. See sections 1, 5, 7, 8 and #16.
 - [x] GitHub issue drafting? An Issue proposal: a Proposed change of kind `issue`, started from an Improvement Item up to 90 days old (Issue button or Conversation). One plain-code call on the `agent` slot's model drafts it; it lands in the Item's repo unless ✏️ Change moves it, and Apply creates it with an optional, separate `GITHUB_ISSUES_TOKEN` (Issues: write). Digests now store full Items for 90 days. See section 6 and #15.
 - [x] Run reliability and the shape of the daily Run? One 15-minute tick runs the alert check and starts the Run when it is past the digest time, today's Digest isn't sent and today has had fewer than 3 failures, which makes it the retry watchdog. Deep matches are durable steps in a standalone eve workflow, not subagent calls. Scheduled work never starts an agent session (ADR 0005). Stories are marked seen only after the send. `/run` after today's Digest runs a fresh window and may send a second Digest. The whole-system prototype (`prototype/whole-system`, #3) found and tested these, plus the alert severity, lockfile, baseline-size, Algolia-window and provider-layer corrections in sections 2, 7 and 8.
