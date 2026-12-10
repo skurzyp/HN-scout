@@ -4,6 +4,7 @@
 // Corrections dormant or remove a deleted repo's (ADR 0003). Named export: eve rejects a default one.
 
 import { z } from "zod";
+import { checkAlerts } from "./alerts";
 import { BK, BUILD_LOCK_TTL, type BuildReason, buildAttempt, endBuild } from "./builds";
 import { type Config, loadConfig, SLOTS } from "./config";
 import { CostCapReached, CostLedger } from "./cost";
@@ -122,9 +123,11 @@ async function buildProject(
   if (!(await ledger.canSpend())) return { capped: true, project: null };
   const facts = await repoFacts(config.githubHandle, repo, config.githubReadToken);
   for (const n of facts.notes) console.log(`[profile-build] ${repo.name}: ${n}`);
+  // One entry per package and version: a monorepo's packages may pin different versions, and each
+  // is a Watched dependency of its own.
   const seen = new Set<string>();
   const dependencies = parseDeps(facts.files).filter((d) => {
-    const k = `${d.ecosystem}:${d.name}`;
+    const k = `${d.ecosystem}:${d.name}@${d.version}`;
     if (seen.has(k)) return false;
     seen.add(k);
     return true;
@@ -245,6 +248,13 @@ async function mergeBuild(input: BuildInput, plan: Plan, projects: InferredProje
   for (const { c, inferred: value } of conflicts) {
     const { proposal, replaced } = await proposeConflict(store, c, value, now);
     await postProposal(store, proposal, replaced);
+  }
+  // The baseline scan runs as soon as the build has produced Watched dependencies, not at the next
+  // tick. Its failures are its own: the build is already saved.
+  try {
+    console.log(`[profile-build] ${await checkAlerts(store, config)}`);
+  } catch (e) {
+    console.error("[profile-build] alert check failed", e);
   }
   return { projects: projects.length, conflicts: conflicts.length };
 }
