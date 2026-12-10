@@ -26,3 +26,7 @@ coverage/
 .vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json
+
+# eve build output
+.eve/
+.output/
