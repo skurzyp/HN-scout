@@ -25,7 +25,21 @@ import type { Kv } from "./store";
 import { botApi, escapeHtml, MAX_MESSAGE } from "./telegram";
 import { DAY, MINUTE } from "./time";
 
-export type ProposalKind = "stated" | "correction" | "setting" | "correction_conflict";
+export type ProposalKind = "stated" | "correction" | "setting" | "correction_conflict" | "issue";
+
+/** An Issue proposal's draft (PRD section 6): one open per Item, keyed by its HN id. */
+export type IssueDraft = {
+  hnId: number;
+  runId: string;
+  index: number;
+  repo: string;
+  title: string;
+  body: string;
+  /** Why Apply is not offered (a repo that can't take the issue); ✏️ Change can fix it. */
+  problem?: string;
+  /** Why GitHub refused the last Apply (a 4xx); Apply can be tapped again. */
+  refused?: string;
+};
 export type ProposalStatus =
   | "open"
   | "applied"
@@ -50,6 +64,8 @@ export type Proposal = {
   createdAt: number;
   openKey: string;
   messageId?: number;
+  /** issue only. */
+  issue?: IssueDraft;
   /** correction_conflict only: the newly inferred value that Keep mine records as seen. */
   inferred?: FieldValue;
   /** Display text for each change, worked out at propose time (settings show their defaults). */
@@ -66,7 +82,7 @@ export const PKEY = {
   editing: "proposal:editing",
 } as const;
 
-const newId = () => Math.random().toString(36).slice(2, 10);
+export const newId = () => Math.random().toString(36).slice(2, 10);
 
 export function targetLabel(t: Target): string {
   if (t.layer === "stated") return STATED_LABEL[t.field];
@@ -251,7 +267,7 @@ export async function getProposal(store: Kv, id: string): Promise<Proposal | nul
 }
 
 // Kept a little past its 24 h so a late tap reads "expired" from createdAt rather than a missing key.
-async function saveProposal(store: Kv, p: Proposal) {
+export async function saveProposal(store: Kv, p: Proposal) {
   await store.set(PKEY.proposal(p.id), p, { px: TTL + DAY });
 }
 
@@ -370,9 +386,23 @@ const KIND_TITLE: Record<ProposalKind, string> = {
   correction: "a project in your Profile",
   setting: "Runtime settings",
   correction_conflict: "a Correction the rebuild disagrees with",
+  issue: "a GitHub issue",
 };
 
+function issueText(d: IssueDraft): string {
+  return [
+    `<b>Issue proposal</b> · ${escapeHtml(d.repo)}`,
+    `<b>${escapeHtml(d.title)}</b>`,
+    `<blockquote expandable>${escapeHtml(d.body)}</blockquote>`,
+    ...(d.problem ? [`<i>Can't apply: ${escapeHtml(d.problem)}. ✏️ Change can fix it.</i>`] : []),
+    ...(d.refused
+      ? [`<i>GitHub refused it: ${escapeHtml(d.refused)}. Tap Apply to try again.</i>`]
+      : []),
+  ].join("\n");
+}
+
 export function proposalText(p: Proposal, beforeMax = Number.POSITIVE_INFINITY): string {
+  if (p.issue) return issueText(p.issue);
   const cut = (s: string) => (s.length > beforeMax ? `${s.slice(0, beforeMax)}…` : s);
   const rows = p.display.map((d) => {
     const long = d.before.length + d.after.length > 120;
@@ -403,6 +433,9 @@ export function proposalKeyboard(p: Proposal) {
         ],
       ],
     };
+  const change = { text: "✏️ Change", callback_data: `p:${p.id}:e` };
+  const cancel = { text: "✖️ Cancel", callback_data: `p:${p.id}:c` };
+  if (p.issue?.problem) return { inline_keyboard: [[change, cancel]] };
   return {
     inline_keyboard: [
       [
@@ -422,11 +455,15 @@ const chatId = () => {
 
 /** Closes a proposal's message: its text with a status line, and no buttons. */
 export async function closeMessage(p: Proposal, line: string): Promise<void> {
+  await closeMessageHtml(p, `<i>${escapeHtml(line)}</i>`);
+}
+
+export async function closeMessageHtml(p: Proposal, html: string): Promise<void> {
   if (!p.messageId) return;
   await botApi("editMessageText", {
     chat_id: chatId(),
     message_id: p.messageId,
-    text: fittedText(p, `<i>${escapeHtml(line)}</i>`),
+    text: fittedText(p, html),
     parse_mode: "HTML",
     link_preview_options: { is_disabled: true },
   }).catch((e) => console.warn(`[proposals] could not close ${p.id}: ${(e as Error).message}`));

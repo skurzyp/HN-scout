@@ -2,9 +2,19 @@
 // and by /run. One durable step per Deep match, no agent session (ADR 0005). The workflow must be a
 // named export: eve rejects `export default` for "use workflow" functions.
 import { FatalError } from "eve/workflow";
-import { articleFor } from "./article";
+import { articleFor, savePending } from "./article";
 import { loadConfig } from "./config";
 import { CostCapReached, CostLedger } from "./cost";
+import {
+  deepExamplesText,
+  digestKeyboard,
+  filterExamplesText,
+  pickExamples,
+  readFeedback,
+  usefulRate,
+  usefulRateLine,
+} from "./feedback";
+import { issuesEnabled } from "./github-issues";
 import { fetchWindow, type Story, topComments } from "./hn";
 import { structured } from "./llm";
 import {
@@ -36,8 +46,20 @@ type Plan = {
   candidates: Story[];
   filteredOut: number[]; // evaluated by the Cheap filter, not deep-matched
   cappedBefore: boolean;
+  /** The Deep match's Feedback examples block, one per Run ("" with no recent Reactions). */
+  deepExamples: string;
   usd: number;
   tokens: number;
+};
+
+/** The stored Digest (`digest:<runId>`, 90 days): what Reactions and Issue proposals read. */
+export type DigestRecord = {
+  kind: Plan["kind"];
+  items: Item[];
+  messageIds: number[];
+  sentAt: number;
+  /** When the Profile its Items were matched against last changed. */
+  profileAt?: number;
 };
 
 type DeepResult = {
@@ -57,7 +79,7 @@ export async function dailyRun(input: RunInput) {
     let capped = plan.cappedBefore;
     for (const story of plan.candidates) {
       if (capped) break;
-      const r = await deepMatchStory(story, plan.profile);
+      const r = await deepMatchStory(story, plan.profile, plan.deepExamples);
       if (r.capped) capped = true;
       else results.push(r);
     }
@@ -95,6 +117,7 @@ async function prepareRun(input: RunInput): Promise<Plan> {
     candidates: [],
     filteredOut: [],
     cappedBefore: false,
+    deepExamples: "",
     usd: 0,
     tokens: 0,
   };
@@ -111,6 +134,10 @@ async function prepareRun(input: RunInput): Promise<Plan> {
   plan.fresh = fresh.length;
   if (!fresh.length) return plan;
 
+  // Recent Reactions as Feedback examples (ADR 0004); the Profile itself is never changed by them.
+  const examples = pickExamples(await readFeedback(store), now);
+  plan.deepExamples = deepExamplesText(examples.deep);
+
   try {
     const res = await structured({
       config,
@@ -118,7 +145,7 @@ async function prepareRun(input: RunInput): Promise<Plan> {
       slot: "filter",
       schema: FilterSchema,
       name: "cheap_filter",
-      ...cheapFilterPrompt(plan.profile, fresh),
+      ...cheapFilterPrompt(plan.profile, fresh, filterExamplesText(examples.filter)),
     });
     const candidates = topCandidates(fresh, res.output.scores, config.deepMatchCap);
     const ids = new Set(candidates.map((c) => c.id));
@@ -135,7 +162,11 @@ async function prepareRun(input: RunInput): Promise<Plan> {
   }
 }
 
-async function deepMatchStory(story: Story, profile: Profile): Promise<DeepResult> {
+async function deepMatchStory(
+  story: Story,
+  profile: Profile,
+  examples: string,
+): Promise<DeepResult> {
   "use step";
   const config = await loadConfig(kv());
   const ledger = new CostLedger(kv(), config.costCapUsd, config.timeZone);
@@ -152,12 +183,15 @@ async function deepMatchStory(story: Story, profile: Profile): Promise<DeepResul
       slot: "deepMatch",
       schema: DeepSchema,
       name: "deep_match",
-      ...deepMatchPrompt(profile, story, article, comments),
+      ...deepMatchPrompt(profile, story, article, comments, examples),
     });
+    const item = toItem(story, res.output, article.basedOn);
+    // What this match read, in case the Item gets a Reaction (Article snapshots).
+    if (item) await savePending(kv(), story.id, article, comments);
     return {
       id: story.id,
       capped: false,
-      item: toItem(story, res.output, article.basedOn),
+      item,
       usd: res.usd ?? 0,
       tokens: res.usage.inputTokens + res.usage.outputTokens,
       article: article.status,
@@ -216,20 +250,32 @@ async function finishRun(input: RunInput, plan: Plan, results: DeepResult[], cap
     }
     if (!plan.profile.stated.interests)
       footer.push("Tip: add your interests so I can send Worth reading Items too.");
+    if (plan.kind === "scheduled" && t.weekday === "Mon")
+      footer.push(usefulRateLine(usefulRate(await readFeedback(store), now - 7 * DAY, now)));
     texts = formatDigest(`HN Scout · ${t.weekday} ${t.date}`, items, footer);
   }
+  // The feedback keyboard sits under the last part: one numbered row per Item.
+  const keyboard = items.length
+    ? digestKeyboard(input.runId, items, new Map(), issuesEnabled())
+    : null;
   const messageIds: number[] = [];
   for (const [i, text] of texts.entries()) {
-    const opts = i === 0 && replyTo ? { replyTo } : {};
+    const opts = {
+      ...(i === 0 && replyTo ? { replyTo } : {}),
+      ...(i === texts.length - 1 && keyboard ? { replyMarkup: keyboard } : {}),
+    };
     messageIds.push(await sendHtml(text, opts));
   }
 
   // Recorded right after the send: a duplicate needs a crash in this gap (at-least-once send).
-  await store.set(
-    `digest:${input.runId}`,
-    { kind: plan.kind, items, messageIds, sentAt: now },
-    { px: 90 * DAY },
-  );
+  const digest: DigestRecord = {
+    kind: plan.kind,
+    items,
+    messageIds,
+    sentAt: now,
+    profileAt: Math.max(plan.profile.builtAt ?? 0, plan.profile.stated.updatedAt ?? 0),
+  };
+  await store.set(`digest:${input.runId}`, digest, { px: 90 * DAY });
   if (plan.kind === "scheduled") await store.set(K.digestLast, now);
   if (!plan.cappedBefore) {
     // Seen only after the send, so a failed Run's Stories are evaluated again by the retry.

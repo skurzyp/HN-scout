@@ -3,6 +3,7 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 import { loadConfig } from "../lib/config";
+import { feedbackFor } from "../lib/feedback";
 import { loadLayers, mergeProfile, PK } from "../lib/profile";
 import { openProposals } from "../lib/proposals";
 import { K } from "../lib/runs";
@@ -13,7 +14,7 @@ const PARTS = ["profile", "settings", "digests", "changelog", "proposals"] as co
 
 export default defineTool({
   description:
-    "Read the Owner's Profile (Stated part, projects with Corrections marked), Runtime settings, recent Digests and their Items, the log of applied changes (for undo), and open Proposed changes.",
+    "Read the Owner's Profile (Stated part, projects with Corrections marked), Runtime settings, recent Digests and their Items (with the Owner's Reaction and any filed issue), the log of applied changes (for undo), and open Proposed changes.",
   inputSchema: z.object({ parts: z.array(z.enum(PARTS)).min(1) }),
   async execute({ parts }) {
     const store = kv();
@@ -51,12 +52,23 @@ export default defineTool({
       const sent = runs.filter((r) => r.status === "sent" || r.status === "capped").slice(0, 5);
       out.digests = await Promise.all(
         sent.map(async (r) => {
-          const d = await store.get<{ kind: string; sentAt: number; items: unknown[] }>(
+          const d = await store.get<{ kind: string; sentAt: number; items: { hnId: number }[] }>(
             `digest:${r.runId}`,
           );
-          return d
-            ? { kind: d.kind, sentAt: fmt(d.sentAt), items: d.items }
-            : { runId: r.runId, items: "expired" };
+          if (!d) return { runId: r.runId, items: "expired" };
+          const fb = await feedbackFor(
+            store,
+            d.items.map((it) => it.hnId),
+          );
+          const items = d.items.map((it, i) => {
+            const f = fb.get(it.hnId);
+            return {
+              number: i + 1,
+              ...it,
+              ...(f ? { reaction: f.reaction, reason: f.reason, issue: f.issue } : {}),
+            };
+          });
+          return { kind: d.kind, sentAt: fmt(d.sentAt), items };
         }),
       );
     }

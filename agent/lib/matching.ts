@@ -24,7 +24,8 @@ export const FilterSchema = z.object({
   scores: z.array(z.object({ id: z.number().int(), score: z.number().int() })),
 });
 
-export function cheapFilterPrompt(profile: Profile, stories: Story[]) {
+/** `examples` is the Feedback examples block, "" when there are no recent Reactions. */
+export function cheapFilterPrompt(profile: Profile, stories: Story[], examples = "") {
   const system = `You are the cheap filter of HN Scout, a personal Hacker News digest agent.
 You see only titles and domains. For each Story, score 0-10 how likely it is that a careful read
 of the article would give the Owner something specific: an improvement to a named project,
@@ -36,7 +37,7 @@ of the Owner's dependencies. Score every Story in the list exactly once.
 
 <profile>
 ${profileText(profile)}
-</profile>`;
+</profile>${examples ? `\n\n${examples}` : ""}`;
   const prompt = `Stories (id | title | domain):\n${stories.map((s) => `${s.id} | ${s.title} | ${domain(s.url)}`).join("\n")}`;
   return { system, prompt };
 }
@@ -82,6 +83,7 @@ export function deepMatchPrompt(
   story: Story,
   article: Article,
   comments: string[],
+  examples = "",
 ) {
   const system = `You are the deep matcher of HN Scout, a personal Hacker News digest agent.
 Read one Story (article text and top HN comments) next to the Owner's Profile and decide whether
@@ -106,7 +108,7 @@ be glad to receive.
 
 <profile>
 ${profileText(profile)}
-</profile>`;
+</profile>${examples ? `\n\n${examples}` : ""}`;
   const source = article.text
     ? `Article text${article.basedOn === "discussion" ? " (partial)" : ""}:\n${article.text}`
     : "Article text: unavailable, judge from the discussion.";
