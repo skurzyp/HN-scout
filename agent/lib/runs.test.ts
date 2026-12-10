@@ -8,7 +8,13 @@ const at = (iso: string) => Date.parse(iso);
 const config = { timeZone: "Europe/Warsaw", digestTime: "07:00" } as Config;
 
 describe("isRunDue", () => {
-  const base = { timeZone: "Europe/Warsaw", digestTime: "07:00", lastSentAt: null, attempts: [] };
+  const base = {
+    timeZone: "Europe/Warsaw",
+    digestTime: "07:00",
+    profileReady: true,
+    lastSentAt: null,
+    attempts: [],
+  };
 
   test("waits for the digest time in the Owner's zone", () => {
     expect(isRunDue({ ...base, now: at("2026-12-10T05:59:00Z") }).due).toBe(false); // 06:59 Warsaw
