@@ -19,7 +19,7 @@
       "Bash(gh issue view:*)",
       "Bash(gh issue list:*)"
     ],
-    "deny": ["Read(./**/.env)", "Read(./**/.env.*)"]
+    "deny": ["Read(./**/.env)", "Read(./**/.env.local)"]
   },
   "hooks": {
     "PostToolUse": [
