@@ -76,6 +76,10 @@ _Avoid_: Pick, card, entry
 The kind of suggestion an Item makes: improvement, playground project, TLDR lesson, or worth reading (a Story tied to one of the Owner's stated interests rather than to a project).
 _Avoid_: Category, format, item type
 
+**Conversation**:
+Any message from the Owner that is not a command or a button tap, answered by the agent: questions about the Profile, settings and recent Digests, and requests that become Proposed changes. The only part of HN Scout that runs as an agent session.
+_Avoid_: Chat, assistant, DM
+
 **Urgent alert**:
 A Telegram message sent outside the Digest, as soon as it is found, about an Advisory that affects the version of a Watched dependency the Owner actually uses.
 _Avoid_: Notification, warning, security digest
@@ -131,6 +135,10 @@ _Avoid_: Hit rate, accuracy, satisfaction
 **Delivered day**:
 A day in the Owner's time zone on which that day's scheduled Digest went out, however late, including a "nothing today" note or a Digest cut short by the Cost cap. A second Digest from `/run` adds nothing. Days before the first Profile build don't count. Run reliability is the share of delivered days.
 _Avoid_: Uptime, success rate, on-time day
+
+**Article snapshot**:
+The article text and top comments a Deep match read for one Item, saved when the Item gets a Reaction or an Issue proposal, so the Eval set can replay it later. Kept 90 days.
+_Avoid_: Cache, archive, copy
 
 **Eval set**:
 Stories with the verdict and Output type they should get, used to score matching before a prompt or model change: a frozen core labelled by hand, plus a rolling slice rebuilt from recent Reactions and scored separately.
