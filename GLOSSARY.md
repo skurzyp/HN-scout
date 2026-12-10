@@ -94,6 +94,10 @@ _Avoid_: Package, dep, inventory
 What is fixed when a deployment is set up, such as secrets, the GitHub handle and the Owner's Telegram id; changing it takes a redeploy.
 _Avoid_: Settings, env
 
+**Setup check**:
+The check of Setup config that runs when a deployment is built: anything missing, malformed or rejected stops the deploy, so the previous deployment keeps serving. The Owner sees what it found once more in the first `/start`.
+_Avoid_: Startup validation, health check, preflight
+
 **Runtime setting**:
 A preference the Owner can change from Telegram without a redeploy, such as the digest time, time zone, repo selection or alert threshold; until set, it takes its default from Setup config.
 _Avoid_: Config, preference, option
