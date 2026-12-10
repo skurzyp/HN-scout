@@ -143,7 +143,7 @@ export default telegramChannel({
       return {
         auth,
         context: [
-          `This message may revise open Issue proposal ${editing.id} (HN item ${hnId}): ${JSON.stringify({ repo, title, body })}. If it does, call propose-issue with hnId ${hnId}, revise "${editing.id}" and the full new repo, title and body. If it is about something else, handle it as ordinary conversation.`,
+          `This message may revise open Issue proposal ${editing.id} (HN item ${hnId}): ${JSON.stringify({ repo, title, body })}. If it does, call propose-issue with hnId ${hnId}, revise "${editing.id}" and only the fields that change (repo, title, or the full new body). Never start a new draft for a change. If it is about something else, handle it as ordinary conversation.`,
         ],
       };
     }
