@@ -43,12 +43,16 @@ export type DueInput = {
   now: number;
   timeZone: string;
   digestTime: string;
+  /** Until the first Profile build finishes, ticks skip the Digest. */
+  profileReady: boolean;
+  /** The last scheduled Digest's send instant, or the onboarding "today done" instant. */
   lastSentAt: number | null;
   attempts: Attempt[];
 };
 
-/** Is today's scheduled Run due? Past digest time, not sent today, fewer than 3 unsent attempts. */
+/** Is today's scheduled Run due? A Profile exists, past digest time, not sent today, fewer than 3 unsent attempts. */
 export function isRunDue(s: DueInput): { due: boolean; reason: string } {
+  if (!s.profileReady) return { due: false, reason: "no Profile yet" };
   const t = localTime(s.now, s.timeZone);
   if (t.hhmm < s.digestTime) return { due: false, reason: `before digest time ${s.digestTime}` };
   if (s.lastSentAt !== null && localDate(s.lastSentAt, s.timeZone) >= t.date) {

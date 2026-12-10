@@ -3,7 +3,7 @@
 // named export: eve rejects `export default` for "use workflow" functions.
 import { FatalError } from "eve/workflow";
 import { articleFor } from "./article";
-import { readConfig } from "./config";
+import { loadConfig } from "./config";
 import { CostCapReached, CostLedger } from "./cost";
 import { fetchWindow, type Story, topComments } from "./hn";
 import { structured } from "./llm";
@@ -70,8 +70,8 @@ export async function dailyRun(input: RunInput) {
 
 async function prepareRun(input: RunInput): Promise<Plan> {
   "use step";
-  const config = readConfig();
   const store = kv();
+  const config = await loadConfig(store);
   const now = Date.now();
   const ledger = new CostLedger(store, config.costCapUsd, config.timeZone);
   const lastSent = await store.get<number>(K.digestLast);
@@ -137,7 +137,7 @@ async function prepareRun(input: RunInput): Promise<Plan> {
 
 async function deepMatchStory(story: Story, profile: Profile): Promise<DeepResult> {
   "use step";
-  const config = readConfig();
+  const config = await loadConfig(kv());
   const ledger = new CostLedger(kv(), config.costCapUsd, config.timeZone);
   const none = { id: story.id, item: null, usd: 0, tokens: 0, article: "" };
   if (!(await ledger.canSpend())) return { ...none, capped: true };
@@ -170,8 +170,8 @@ async function deepMatchStory(story: Story, profile: Profile): Promise<DeepResul
 
 async function finishRun(input: RunInput, plan: Plan, results: DeepResult[], capped: boolean) {
   "use step";
-  const config = readConfig();
   const store = kv();
+  const config = await loadConfig(store);
   const now = Date.now();
   const t = localTime(now, config.timeZone);
   const cap = `$${config.costCapUsd.toFixed(2)}`;
@@ -250,8 +250,8 @@ async function finishRun(input: RunInput, plan: Plan, results: DeepResult[], cap
 
 async function failRun(runId: string, error: string) {
   "use step";
-  const config = readConfig();
   const store = kv();
+  const config = await loadConfig(store);
   try {
     await endRun(store, config, runId, "failed", error);
   } catch (e) {

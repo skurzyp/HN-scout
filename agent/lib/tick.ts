@@ -1,8 +1,20 @@
 // The 15-minute Tick (PRD section 5): plain code, never an agent session (ADR 0005). It records
-// crashed Runs, then starts today's Run when it is due. Urgent alerts join it in stage 5.
+// crashed Runs and builds, starts today's Run when it is due, and starts the weekly Profile rebuild.
+// Urgent alerts join it in stage 5.
 import { start } from "eve/workflow/api";
-import { type Config, readConfig } from "./config";
+import {
+  BK,
+  type BuildAttempt,
+  type BuildReason,
+  beginBuild,
+  endBuild,
+  isBuildDue,
+  recoverCrashedBuild,
+} from "./builds";
+import { type Config, loadConfig } from "./config";
 import { dailyRun } from "./daily-run";
+import { PK } from "./profile";
+import { profileBuild } from "./profile-build";
 import { type Attempt, beginRun, endRun, isRunDue, K, recoverCrashed } from "./runs";
 import { type Kv, kv } from "./store";
 
@@ -22,18 +34,56 @@ export async function startRun(
   return runId;
 }
 
+/** Starts a Profile build under its own lock. Null when a build is already running. */
+export async function startBuild(
+  store: Kv,
+  config: Config,
+  opts: { now: number; reason: BuildReason; replyTo?: string },
+): Promise<string | null> {
+  const buildId = await beginBuild(store, opts);
+  if (!buildId) return null;
+  try {
+    await start(profileBuild, [{ buildId, reason: opts.reason }]);
+  } catch (e) {
+    await endBuild(store, config, buildId, "failed", `could not start: ${(e as Error).message}`);
+    throw e;
+  }
+  return buildId;
+}
+
+export const hasProfile = async (store: Kv) => (await store.get(PK.inferred)) !== null;
+
 export async function runTick(now = Date.now()): Promise<string> {
-  const config = readConfig();
   const store = kv();
+  const config = await loadConfig(store);
   await recoverCrashed(store, config, now);
+  await recoverCrashedBuild(store, config, now);
+  const out: string[] = [];
+
   const due = isRunDue({
     now,
     timeZone: config.timeZone,
     digestTime: config.digestTime,
+    profileReady: await hasProfile(store),
     lastSentAt: await store.get<number>(K.digestLast),
     attempts: (await store.get<Attempt[]>(K.attempts)) ?? [],
   });
-  if (!due.due) return due.reason;
-  const runId = await startRun(store, config, { now, manual: false });
-  return runId ? `started ${runId} (${due.reason})` : "a Run is already in progress";
+  if (!due.due) out.push(`digest: ${due.reason}`);
+  else {
+    const runId = await startRun(store, config, { now, manual: false });
+    out.push(runId ? `digest: started ${runId} (${due.reason})` : "digest: a Run is in progress");
+  }
+
+  const build = isBuildDue({
+    now,
+    timeZone: config.timeZone,
+    lastBuiltAt: await store.get<number>(BK.last),
+    attempts: (await store.get<BuildAttempt[]>(BK.attempts)) ?? [],
+  });
+  if (!build.due) out.push(`build: ${build.reason}`);
+  else {
+    const buildId = await startBuild(store, config, { now, reason: "weekly" });
+    out.push(buildId ? `build: started ${buildId} (${build.reason})` : "build: one is in progress");
+  }
+  return out.join("; ");
 }

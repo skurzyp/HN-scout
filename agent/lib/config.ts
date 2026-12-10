@@ -1,6 +1,7 @@
-// Setup config read from env (PRD → Self-hosting setup). Stage 1 covers what the core digest needs;
-// the full Setup check (live checks, build-time run) arrives in stage 7.
-import { isHhmm, isValidTimeZone } from "./time";
+// Setup config read from env (PRD → Self-hosting setup), with the Runtime settings laid over it by
+// loadConfig(). The full Setup check (live checks, build-time run) arrives in stage 7.
+import { loadSettings, type SettingKey, type Settings, settingsFromEnv } from "./settings";
+import type { Kv } from "./store";
 
 export type Slot = "filter" | "deepMatch" | "profile" | "agent";
 export const SLOTS: readonly Slot[] = ["filter", "deepMatch", "profile", "agent"];
@@ -24,8 +25,15 @@ export type SlotConfig = {
 
 export type Config = {
   telegramOwnerId: string;
+  githubHandle: string;
+  githubReadToken: string;
+  /** Effective values: the Owner's Runtime settings once loadConfig() has run, else the env defaults. */
   timeZone: string;
   digestTime: string;
+  settings: Settings;
+  /** The env defaults, and which settings the Owner has set (empty until loadConfig()). */
+  defaults: Settings;
+  setByOwner: SettingKey[];
   pointsThreshold: number;
   deepMatchCap: number;
   costCapUsd: number;
@@ -90,11 +98,9 @@ export function readConfig(env: Env = process.env): Config {
   need("TELEGRAM_BOT_TOKEN");
   need("OPENAI_API_KEY");
   const telegramOwnerId = need("TELEGRAM_OWNER_ID");
-  const timeZone = need("TIME_ZONE");
-  if (timeZone && !isValidTimeZone(timeZone))
-    problems.push(`TIME_ZONE "${timeZone}" is not an IANA zone`);
-  const digestTime = env.DIGEST_TIME || "07:00";
-  if (!isHhmm(digestTime)) problems.push("DIGEST_TIME must be HH:MM");
+  const githubHandle = need("GITHUB_HANDLE");
+  const githubReadToken = need("GITHUB_READ_TOKEN");
+  const defaults = settingsFromEnv(env, problems);
   const costCapUsd = Number(env.DAILY_COST_CAP_USD ?? "0.30");
   if (!Number.isFinite(costCapUsd) || costCapUsd < 0)
     problems.push("DAILY_COST_CAP_USD must be a number ≥ 0");
@@ -104,8 +110,13 @@ export function readConfig(env: Env = process.env): Config {
   >;
   const config: Config = {
     telegramOwnerId,
-    timeZone,
-    digestTime,
+    githubHandle,
+    githubReadToken,
+    timeZone: defaults.timeZone,
+    digestTime: defaults.digestTime,
+    settings: defaults,
+    defaults,
+    setByOwner: [],
     pointsThreshold: positiveInt(env, "HN_POINTS_THRESHOLD", 20, problems),
     deepMatchCap: positiveInt(env, "DEEP_MATCH_CAP", 15, problems),
     costCapUsd,
@@ -113,4 +124,17 @@ export function readConfig(env: Env = process.env): Config {
   };
   if (problems.length) throw new ConfigError(problems);
   return config;
+}
+
+/** Setup config with the Owner's Runtime settings applied. Call it inside handlers and steps only. */
+export async function loadConfig(store: Kv, env: Env = process.env): Promise<Config> {
+  const config = readConfig(env);
+  const eff = await loadSettings(store, config.defaults);
+  return {
+    ...config,
+    settings: eff.values,
+    setByOwner: eff.setByOwner,
+    timeZone: eff.values.timeZone,
+    digestTime: eff.values.digestTime,
+  };
 }

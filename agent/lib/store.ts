@@ -15,6 +15,9 @@ export interface Kv {
   incrbyfloat(key: string, by: number): Promise<number>;
   lpushTrim(key: string, value: unknown, max: number): Promise<void>;
   lrange<T>(key: string, start: number, stop: number): Promise<T[]>;
+  hgetall<T>(key: string): Promise<Record<string, T>>;
+  hset(key: string, field: string, value: unknown): Promise<void>;
+  hdel(key: string, field: string): Promise<void>;
 }
 
 class UpstashKv implements Kv {
@@ -60,6 +63,15 @@ class UpstashKv implements Kv {
   }
   lrange<T>(key: string, start: number, stop: number) {
     return this.redis.lrange<T>(key, start, stop);
+  }
+  async hgetall<T>(key: string) {
+    return ((await this.redis.hgetall<Record<string, T>>(key)) ?? {}) as Record<string, T>;
+  }
+  async hset(key: string, field: string, value: unknown) {
+    await this.redis.hset(key, { [field]: value });
+  }
+  async hdel(key: string, field: string) {
+    await this.redis.hdel(key, field);
   }
 }
 
@@ -114,6 +126,20 @@ export class MemoryKv implements Kv {
   async lrange<T>(key: string, start: number, stop: number) {
     const list = (this.live(key) ? this.data.get(key) : []) as T[];
     return list.slice(start, stop < 0 ? undefined : stop + 1);
+  }
+  private hash(key: string) {
+    return (this.live(key) ? this.data.get(key) : {}) as Record<string, unknown>;
+  }
+  async hgetall<T>(key: string) {
+    return structuredClone(this.hash(key)) as Record<string, T>;
+  }
+  async hset(key: string, field: string, value: unknown) {
+    this.data.set(key, { ...this.hash(key), [field]: structuredClone(value) });
+  }
+  async hdel(key: string, field: string) {
+    const h = { ...this.hash(key) };
+    delete h[field];
+    this.data.set(key, h);
   }
 }
 

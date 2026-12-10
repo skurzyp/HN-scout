@@ -1,44 +1,224 @@
-// Owner-only Telegram channel (PRD section 5). Commands are handled in code with no agent turn;
-// the Conversation (an agent session) arrives in stage 3.
-import { telegramChannel } from "eve/channels/telegram";
-import { readConfig } from "../lib/config";
-import { kv } from "../lib/store";
-import { sendText } from "../lib/telegram";
-import { startRun } from "../lib/tick";
+// Owner-only Telegram channel (PRD section 5). Commands and buttons are handled in code with no agent
+// turn; any other message from the Owner is the Conversation, an agent session on the `agent` slot.
+import { defaultTelegramAuth, telegramChannel } from "eve/channels/telegram";
+import { BK } from "../lib/builds";
+import { type Config, loadConfig } from "../lib/config";
+import { CostLedger } from "../lib/cost";
+import { listRepos } from "../lib/github";
+import { loadProfile, renderProject } from "../lib/profile";
+import { sendProfile } from "../lib/profile-build";
+import {
+  applyProposal,
+  cancelProposal,
+  closeMessage,
+  getProposal,
+  postProposal,
+  proposalForMessage,
+  startEditing,
+  TTL,
+} from "../lib/proposals";
+import { settingsText } from "../lib/settings";
+import { type Kv, kv } from "../lib/store";
+import { sendHtml, sendText } from "../lib/telegram";
+import { hasProfile, startBuild, startRun } from "../lib/tick";
 
 const command = (text: string) =>
   /^\/([a-z_]+)(?:@\w+)?(?:\s|$)/i.exec(text.trim())?.[1]?.toLowerCase() ?? null;
 
+const isOwner = (id: string | undefined) => {
+  const ownerId = process.env.TELEGRAM_OWNER_ID;
+  return !!ownerId && id === ownerId;
+};
+
+const capLine = (config: Config) =>
+  `Daily cost cap ($${config.costCapUsd.toFixed(2)}) reached; I'll answer again after midnight.`;
+
+async function underCap(store: Kv, config: Config) {
+  return new CostLedger(store, config.costCapUsd, config.timeZone).canSpend();
+}
+
+const proposeDeps = (config: Config) => ({
+  now: Date.now(),
+  knownRepos: async () =>
+    (await listRepos(config.githubHandle, config.githubReadToken)).map((r) => r.name),
+});
+
+async function handleCommand(cmd: string, replyTo: string): Promise<void> {
+  const store = kv();
+  const config = await loadConfig(store);
+  switch (cmd) {
+    case "start": {
+      if (await hasProfile(store)) {
+        await sendProfile(replyTo);
+        await sendText("Write to me in plain words to change anything.");
+        return;
+      }
+      if (await store.get(BK.lock)) {
+        await sendText("Your profile is being built; it comes here when it's ready.", { replyTo });
+        return;
+      }
+      if (!(await underCap(store, config))) return void (await sendText(capLine(config)));
+      const id = await startBuild(store, config, { now: Date.now(), reason: "start", replyTo });
+      if (!id) await sendText("Your profile is being built; it comes here when it's ready.");
+      return;
+    }
+    case "profile":
+      await sendProfile(replyTo);
+      return;
+    case "settings":
+      await sendText(settingsText({ values: config.settings, setByOwner: config.setByOwner }), {
+        replyTo,
+      });
+      return;
+    case "refresh": {
+      if (!(await underCap(store, config))) return void (await sendText(capLine(config)));
+      const id = await startBuild(store, config, { now: Date.now(), reason: "refresh", replyTo });
+      if (!id) await sendText("A Profile rebuild is already in progress.", { replyTo });
+      return;
+    }
+    case "run": {
+      if (!(await hasProfile(store))) {
+        await sendText("No profile yet: send /start first.", { replyTo });
+        return;
+      }
+      const runId = await startRun(store, config, { now: Date.now(), manual: true, replyTo });
+      if (!runId) await sendText("A Run is already in progress.", { replyTo });
+      return;
+    }
+    default:
+      await sendText(
+        "Commands: /profile, /settings, /refresh, /run. For anything else, just write to me.",
+        { replyTo },
+      );
+  }
+}
+
 export default telegramChannel({
   async onMessage(_ctx, message) {
-    const ownerId = process.env.TELEGRAM_OWNER_ID;
-    if (message.chat.type !== "private" || !ownerId || message.from?.id !== ownerId) {
+    if (message.chat.type !== "private" || !isOwner(message.from?.id)) {
       // Silent to everyone else; the id is logged so a wrong TELEGRAM_OWNER_ID can be found.
       console.log(`[telegram] ignored message from user ${message.from?.id ?? "?"}`);
       return null;
     }
-    const replyTo = message.messageId;
-    switch (command(message.text)) {
-      case "run": {
-        const config = readConfig();
-        const runId = await startRun(kv(), config, { now: Date.now(), manual: true, replyTo });
-        if (!runId) await sendText("A Run is already in progress.", { replyTo });
-        return null;
-      }
-      default:
-        await sendText(
-          "For now I only understand /run. Profile, settings and chat come in the next version.",
-          {
-            replyTo,
-          },
-        );
-        return null;
+    const cmd = command(message.text);
+    if (cmd) {
+      await handleCommand(cmd, message.messageId);
+      return null;
     }
+    // The Conversation. At the Cost cap it gets the fixed line and no model call.
+    const store = kv();
+    const config = await loadConfig(store);
+    if (!(await underCap(store, config))) {
+      await sendText(capLine(config), { replyTo: message.messageId });
+      return null;
+    }
+    const auth = defaultTelegramAuth(message);
+    const editing = await proposalForMessage(store, message.replyToMessage?.messageId);
+    if (!editing) return { auth };
+    return {
+      auth,
+      context: [
+        `This message may revise open Proposed change ${editing.id} (${editing.kind}): ${JSON.stringify(editing.display)}. If it does, call propose-change with revise "${editing.id}" and the full new values. If it is about something else, handle it as ordinary conversation.`,
+      ],
+    };
   },
+
   async onCallbackQuery(ctx, query) {
-    await ctx.telegram.answerCallbackQuery({
-      callbackQueryId: query.id,
-      text: "Not available yet.",
-    });
+    const answer = (text?: string) =>
+      ctx.telegram.answerCallbackQuery({ callbackQueryId: query.id, ...(text ? { text } : {}) });
+    if (!isOwner(query.from.id)) {
+      console.log(`[telegram] ignored button from user ${query.from.id}`);
+      return void (await answer());
+    }
+    const data = query.data ?? "";
+    const store = kv();
+
+    // pd:<index>: a project's detail from /profile.
+    if (data.startsWith("pd:")) {
+      const project = (await loadProfile(store)).projects[Number(data.slice(3))];
+      if (project) await sendHtml(renderProject(project));
+      return void (await answer(
+        project ? undefined : "That project is gone; send /profile again.",
+      ));
+    }
+
+    // p:<id>:<a|k|e|c>: Apply / Keep mine / Change / Cancel on a Proposed change.
+    const [kind, id, act] = data.split(":");
+    if (kind !== "p" || !id) return void (await answer("Unsupported action."));
+    const config = await loadConfig(store);
+    const dropButtons = () =>
+      query.message
+        ? ctx.telegram
+            .editMessageReplyMarkup({ messageId: query.message.messageId })
+            .catch(() => {})
+        : Promise.resolve();
+
+    if (act === "e") {
+      const p = await getProposal(store, id);
+      if (p?.status !== "open" || Date.now() - p.createdAt >= TTL) {
+        await dropButtons();
+        return void (await answer("Expired, ask again."));
+      }
+      await startEditing(store, p);
+      return void (await answer());
+    }
+    if (act === "c") {
+      const r = await cancelProposal(store, id, Date.now());
+      if (r.result === "expired") {
+        await dropButtons();
+        return void (await answer("Expired, ask again."));
+      }
+      if (r.result === "cancelled") await closeMessage(r.proposal, "✖️ Cancelled.");
+      return void (await answer(
+        r.result === "cancelled" ? "Cancelled" : `Already ${r.proposal.status}.`,
+      ));
+    }
+    if (act !== "a" && act !== "k") return void (await answer("Unsupported action."));
+
+    const r = await applyProposal(
+      store,
+      config,
+      id,
+      act === "k" ? "keep" : "apply",
+      proposeDeps(config),
+    );
+    switch (r.result) {
+      case "expired":
+        await dropButtons();
+        return void (await answer("Expired, ask again."));
+      case "busy":
+        return void (await answer());
+      case "closed":
+        return void (await answer(`Already ${r.proposal.status}.`));
+      case "stale":
+        await closeMessage(r.proposal, "Something changed meanwhile, so nothing was written.");
+        if (r.fresh) await postProposal(store, r.fresh, null);
+        else if (r.error) await sendText(`I couldn't redo that proposal: ${r.error}`);
+        return void (await answer("Changed meanwhile: check the new proposal."));
+      case "applied": {
+        const line =
+          act === "k"
+            ? "Kept your correction."
+            : r.proposal.kind === "correction_conflict"
+              ? "✅ Using the inferred value."
+              : "✅ Applied.";
+        await closeMessage(r.proposal, line);
+        await answer("Applied");
+        // A repo selection change rebuilds the Profile at once (it restarts the weekly 7 days too).
+        if (r.rebuild) {
+          const replyTo = r.proposal.messageId ? String(r.proposal.messageId) : undefined;
+          const started = await startBuild(store, config, {
+            now: Date.now(),
+            reason: "settings",
+            ...(replyTo ? { replyTo } : {}),
+          });
+          if (!started)
+            await sendText(
+              "A Profile build is already running; send /refresh once it's done to pick up the new selection.",
+            );
+        }
+        return;
+      }
+    }
   },
 });

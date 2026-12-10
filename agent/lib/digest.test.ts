@@ -152,6 +152,8 @@ describe("Setup config", () => {
     TELEGRAM_BOT_TOKEN: "t",
     TELEGRAM_OWNER_ID: "1",
     OPENAI_API_KEY: "k",
+    GITHUB_HANDLE: "someone",
+    GITHUB_READ_TOKEN: "g",
     TIME_ZONE: "Europe/Warsaw",
   };
 
@@ -173,7 +175,7 @@ describe("Setup config", () => {
 
   test("lists every problem at once", () => {
     expect(() => readConfig({ TIME_ZONE: "Mars/Base", DEEP_MATCH_CAP: "0" })).toThrow(
-      /TELEGRAM_BOT_TOKEN is required.*OPENAI_API_KEY is required.*TELEGRAM_OWNER_ID is required.*not an IANA zone.*DEEP_MATCH_CAP/,
+      /TELEGRAM_BOT_TOKEN is required.*OPENAI_API_KEY is required.*TELEGRAM_OWNER_ID is required.*GITHUB_HANDLE is required.*not an IANA time zone.*DEEP_MATCH_CAP/,
     );
   });
 
