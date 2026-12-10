@@ -98,7 +98,7 @@ function displayFor(config: Config, t: Target, before: unknown, after: unknown, 
   if (t.layer === "setting") {
     const fmt = (v: unknown) =>
       v === null
-        ? `${formatSetting(t.key, config.defaults[t.key])} (default)`
+        ? `${formatSetting(t.key, config.defaults[t.key]).replace(/^\((.*)\)$/, "$1")} (default)`
         : formatSetting(t.key, v);
     return { label: targetLabel(t), before: fmt(before), after: fmt(after) };
   }
