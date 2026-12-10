@@ -9,6 +9,9 @@
     "bun": ">=1.4.3"
   },
   "scripts": {
+    "dev": "eve dev",
+    "build": "eve build",
+    "start": "eve start",
     "lint": "biome check --error-on-warnings .",
     "format": "biome format --write .",
     "fix": "biome check --write .",
@@ -19,5 +22,13 @@
     "@biomejs/biome": "2.6.9",
     "@types/bun": "1.4.5",
     "typescript": "7.0.2"
+  },
+  "dependencies": {
+    "@mozilla/readability": "0.6.0",
+    "@upstash/redis": "1.41.1",
+    "ai": "7.1.4",
+    "eve": "1.10.0",
+    "linkedom": "0.18.15",
+    "zod": "4.6.7"
   }
 }
