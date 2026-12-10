@@ -189,7 +189,21 @@ async function finishRun(input: RunInput, plan: Plan, results: DeepResult[], cap
   if (plan.cappedBefore) {
     texts = [`Daily cost cap (${cap}) was reached before this Run, so there is no Digest.`];
   } else if (plan.kind === "extra" && !items.length) {
-    const last = await store.get<number>(K.digestLast);
+    // The newest Digest that went out today. digest:last alone can be the onboarding marker (a
+    // Profile built after the digest time), which is no Digest, and it ignores extra Digests.
+    const today = localDate(now, config.timeZone);
+    const recent = await store.lrange<{ kind: string; items?: number; finishedAt: number }>(
+      K.runs,
+      0,
+      19,
+    );
+    const sent = recent.find(
+      (r) =>
+        (r.kind === "scheduled" || r.kind === "extra") &&
+        (r.items ?? 0) > 0 &&
+        localDate(r.finishedAt, config.timeZone) === today,
+    );
+    const last = sent?.finishedAt ?? (await store.get<number>(K.digestLast));
     texts = [
       `Nothing new since today's Digest at ${last ? localTime(last, config.timeZone).hhmm : "?"}.`,
     ];
