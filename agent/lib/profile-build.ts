@@ -2,12 +2,14 @@
 // started with start() by /start, /refresh, the Apply of a repo selection change and the weekly tick.
 // The rebuild replaces the Inferred part in full and never writes the Owner's layers, except to mark
 // Corrections dormant or remove a deleted repo's (ADR 0003). Named export: eve rejects a default one.
+
 import { z } from "zod";
 import { BK, BUILD_LOCK_TTL, type BuildReason, buildAttempt, endBuild } from "./builds";
 import { type Config, loadConfig, SLOTS } from "./config";
 import { CostCapReached, CostLedger } from "./cost";
 import { parseDeps } from "./deps";
 import { listRepos, type Repo, repoFacts, selectRepos } from "./github";
+import { issuesEnabled } from "./github-issues";
 import { structured } from "./llm";
 import {
   CORRECTION_FIELDS,
@@ -96,7 +98,7 @@ export function setupSummary(config: Config, publicRepos: number, selected: numb
     ...slots,
     `Cost cap: ${cap}`,
     `Digest: ${escapeHtml(config.digestTime)} ${escapeHtml(config.timeZone)}`,
-    `Issue button: ${process.env.GITHUB_ISSUES_TOKEN ? "on" : "off (no GITHUB_ISSUES_TOKEN)"}`,
+    `Issue button: ${issuesEnabled() ? "on" : "off (no GITHUB_ISSUES_TOKEN)"}`,
   ].join("\n");
 }
 

@@ -2,7 +2,9 @@
 // of linked Stories give too little text; those are judged from the HN discussion instead.
 import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
-import type { Story } from "./hn";
+import { type Story, topComments } from "./hn";
+import type { Kv } from "./store";
+import { DAY } from "./time";
 
 export type Article = { basedOn: "article" | "discussion"; status: string; text: string };
 
@@ -37,4 +39,69 @@ export async function articleFor(story: Story): Promise<Article> {
       text: "",
     };
   }
+}
+
+// ---------------------------------------------------------------- Article snapshots (PRD section 6)
+// What the Deep match read, kept for Items with a Reaction or an Issue proposal so the eval set's
+// rolling slice can replay them: 90 days, at most the 200 newest. The Deep match leaves a pending
+// copy for each Item it sends; the first Reaction keeps it, or fetches again if it has expired.
+
+export type Snapshot = {
+  hnId: number;
+  article: string;
+  basedOn: string;
+  comments: string[];
+  savedAt: number;
+};
+
+const SNAP = {
+  pending: (hnId: number) => `snapshot:pending:${hnId}`,
+  kept: (hnId: number) => `snapshot:${hnId}`,
+  list: "snapshots", // kept HN ids, newest first
+};
+const PENDING_TTL = 7 * DAY;
+const KEEP_TTL = 90 * DAY;
+const MAX_SNAPSHOTS = 200;
+
+export async function savePending(
+  store: Kv,
+  hnId: number,
+  article: Article,
+  comments: string[],
+): Promise<void> {
+  const snap: Snapshot = {
+    hnId,
+    article: article.text,
+    basedOn: article.basedOn,
+    comments,
+    savedAt: Date.now(),
+  };
+  await store.set(SNAP.pending(hnId), snap, { px: PENDING_TTL });
+}
+
+/** The Item's snapshot, saved now if it has none yet. */
+export async function ensureSnapshot(store: Kv, story: Story): Promise<Snapshot> {
+  const kept = await store.get<Snapshot>(SNAP.kept(story.id));
+  if (kept) return kept;
+  let snap = await store.get<Snapshot>(SNAP.pending(story.id));
+  if (!snap) {
+    const [article, comments] = await Promise.all([
+      articleFor(story),
+      topComments(story.id).catch(() => []),
+    ]);
+    snap = {
+      hnId: story.id,
+      article: article.text,
+      basedOn: article.basedOn,
+      comments,
+      savedAt: 0,
+    };
+  }
+  snap = { ...snap, savedAt: Date.now() };
+  await store.set(SNAP.kept(story.id), snap, { px: KEEP_TTL });
+  const ids = await store.lrange<number>(SNAP.list, 0, MAX_SNAPSHOTS);
+  for (const old of ids.slice(MAX_SNAPSHOTS - 1)) await store.del(SNAP.kept(old));
+  await store.lpushTrim(SNAP.list, story.id, MAX_SNAPSHOTS);
+  await store.del(SNAP.pending(story.id));
+  return snap;
 }

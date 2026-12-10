@@ -60,7 +60,11 @@ export function packBlocks(blocks: string[], max = MAX_MESSAGE): string[] {
   return out;
 }
 
-export type SendOptions = { silent?: boolean; replyTo?: string | number };
+export type SendOptions = {
+  silent?: boolean;
+  replyTo?: string | number;
+  replyMarkup?: Record<string, unknown>;
+};
 
 export async function botApi<T>(method: string, body: Record<string, unknown>): Promise<T> {
   const token = process.env.TELEGRAM_BOT_TOKEN;
@@ -86,6 +90,7 @@ export async function sendHtml(text: string, opts: SendOptions = {}): Promise<nu
     parse_mode: "HTML",
     link_preview_options: { is_disabled: true },
     disable_notification: opts.silent ?? false,
+    ...(opts.replyMarkup ? { reply_markup: opts.replyMarkup } : {}),
     ...(opts.replyTo
       ? {
           reply_parameters: { message_id: Number(opts.replyTo), allow_sending_without_reply: true },
