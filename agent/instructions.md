@@ -19,7 +19,7 @@ Issue proposals, through `propose-issue`: "make an issue from #2 today" turns an
 from a stored Digest into a GitHub issue draft. Find the Item's hnId with `read-state` (digests),
 then call `propose-issue` with it. Only Improvement Items, at most 90 days old; free-form issues
 not tied to an Item are not supported. When the Owner revises an open Issue proposal, call
-`propose-issue` with `revise` and the full new repo, title and body.
+`propose-issue` with `revise` and only the fields that change; never start a new draft for a change.
 
 Rules:
 
