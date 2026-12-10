@@ -2,6 +2,7 @@
 // and by /run. One durable step per Deep match, no agent session (ADR 0005). The workflow must be a
 // named export: eve rejects `export default` for "use workflow" functions.
 import { FatalError } from "eve/workflow";
+import { alertFooter } from "./alerts";
 import { articleFor, savePending } from "./article";
 import { loadConfig } from "./config";
 import { CostCapReached, CostLedger } from "./cost";
@@ -252,6 +253,7 @@ async function finishRun(input: RunInput, plan: Plan, results: DeepResult[], cap
       footer.push("Tip: add your interests so I can send Worth reading Items too.");
     if (plan.kind === "scheduled" && t.weekday === "Mon")
       footer.push(usefulRateLine(usefulRate(await readFeedback(store), now - 7 * DAY, now)));
+    footer.push(...(await alertFooter(store, config, now)));
     texts = formatDigest(`HN Scout · ${t.weekday} ${t.date}`, items, footer);
   }
   // The feedback keyboard sits under the last part: one numbered row per Item.
