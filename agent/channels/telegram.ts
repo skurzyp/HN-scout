@@ -4,22 +4,26 @@ import { defaultTelegramAuth, telegramChannel } from "eve/channels/telegram";
 import { BK } from "../lib/builds";
 import { type Config, loadConfig } from "../lib/config";
 import { CostLedger } from "../lib/cost";
+import { parseTapData, type Tap } from "../lib/feedback";
 import { listRepos } from "../lib/github";
+import { applyIssue, issueLinkHtml, recordIssueTap, showStart, startIssue } from "../lib/issues";
 import { loadProfile, renderProject } from "../lib/profile";
 import { sendProfile } from "../lib/profile-build";
 import {
   applyProposal,
   cancelProposal,
   closeMessage,
+  closeMessageHtml,
   getProposal,
   postProposal,
   proposalForMessage,
   startEditing,
   TTL,
 } from "../lib/proposals";
+import { digestItem, keepSnapshot, recordTap, refreshKeyboard } from "../lib/reactions";
 import { settingsText } from "../lib/settings";
 import { type Kv, kv } from "../lib/store";
-import { sendHtml, sendText } from "../lib/telegram";
+import { escapeHtml, sendHtml, sendText } from "../lib/telegram";
 import { hasProfile, startBuild, startRun } from "../lib/tick";
 
 const command = (text: string) =>
@@ -28,6 +32,19 @@ const command = (text: string) =>
 const isOwner = (id: string | undefined) => {
   const ownerId = process.env.TELEGRAM_OWNER_ID;
   return !!ownerId && id === ownerId;
+};
+
+// A tap teaches the next Runs, not this Digest, so a toast says it was noted.
+const TAP_TOAST: Record<Tap, string> = {
+  up: "👍 Noted: more Items like this one.",
+  more: "Noted: more on this subject.",
+  down: "👎 Noted. Pick a reason if you like.",
+  off_topic: "Noted: off-topic.",
+  too_generic: "Noted: too generic.",
+  wrong: "Noted: wrong.",
+  already_knew: "Noted: you already knew it.",
+  no_reason: "👎 Noted.",
+  issue: "Drafting the issue…",
 };
 
 const capLine = (config: Config) =>
@@ -82,7 +99,13 @@ async function handleCommand(cmd: string, replyTo: string): Promise<void> {
         return;
       }
       const runId = await startRun(store, config, { now: Date.now(), manual: true, replyTo });
-      if (!runId) await sendText("A Run is already in progress.", { replyTo });
+      // A Run takes a minute or two, so say it started rather than stay silent.
+      await sendText(
+        runId
+          ? "On it: reading today's HN and composing your Digest…"
+          : "A Run is already in progress.",
+        { replyTo },
+      );
       return;
     }
     default:
@@ -115,6 +138,15 @@ export default telegramChannel({
     const auth = defaultTelegramAuth(message);
     const editing = await proposalForMessage(store, message.replyToMessage?.messageId);
     if (!editing) return { auth };
+    if (editing.issue) {
+      const { repo, title, body, hnId } = editing.issue;
+      return {
+        auth,
+        context: [
+          `This message may revise open Issue proposal ${editing.id} (HN item ${hnId}): ${JSON.stringify({ repo, title, body })}. If it does, call propose-issue with hnId ${hnId}, revise "${editing.id}" and only the fields that change (repo, title, or the full new body). Never start a new draft for a change. If it is about something else, handle it as ordinary conversation.`,
+        ],
+      };
+    }
     return {
       auth,
       context: [
@@ -140,6 +172,32 @@ export default telegramChannel({
       return void (await answer(
         project ? undefined : "That project is gone; send /profile again.",
       ));
+    }
+
+    // f:<runId>:<index>:<act>: a tap on a Digest Item's row.
+    const tap = parseTapData(data);
+    if (tap) {
+      const now = Date.now();
+      const d = await digestItem(store, tap.runId, tap.index);
+      if (!d) return void (await answer("That Digest is over 90 days old; too old to change."));
+      if (tap.tap === "issue") {
+        await answer("Drafting the issue…");
+        const r = await recordIssueTap(store, d, now);
+        if (r.changed) await refreshKeyboard(store, d.runId, d.digest);
+        if (r.first) await keepSnapshot(store, d.item);
+        const config = await loadConfig(store);
+        try {
+          await showStart(store, d, await startIssue(store, config, d, now));
+        } catch (e) {
+          await sendText(`I couldn't draft the issue: ${(e as Error).message}`);
+        }
+        return;
+      }
+      const r = await recordTap(store, d, tap.tap, now);
+      await answer(r.changed ? TAP_TOAST[tap.tap] : "Already noted.");
+      if (r.changed) await refreshKeyboard(store, d.runId, d.digest);
+      if (r.first) await keepSnapshot(store, d.item);
+      return;
     }
 
     // p:<id>:<a|k|e|c>: Apply / Keep mine / Change / Cancel on a Proposed change.
@@ -174,6 +232,35 @@ export default telegramChannel({
       ));
     }
     if (act !== "a" && act !== "k") return void (await answer("Unsupported action."));
+
+    // Apply on an Issue proposal creates the issue (no Cost cap: the draft is already paid for).
+    if ((await getProposal(store, id))?.kind === "issue") {
+      const r = await applyIssue(store, config, id, Date.now(), (runId, index) =>
+        digestItem(store, runId, index),
+      );
+      switch (r.result) {
+        case "expired":
+          await dropButtons();
+          return void (await answer("Expired, ask again."));
+        case "busy":
+          return void (await answer());
+        case "closed":
+          return void (await answer(`Already ${r.proposal.status}.`));
+        case "refused":
+          await postProposal(store, r.proposal, null);
+          return void (await answer(r.reason.slice(0, 190)));
+        case "unclear":
+          await closeMessageHtml(
+            r.proposal,
+            `<i>Not sure the issue was created; check <a href="${escapeHtml(r.link)}">${escapeHtml(r.proposal.issue?.repo ?? "")} issues</a>.</i>`,
+          );
+          return void (await answer("Not sure it was created"));
+        case "created":
+          await closeMessageHtml(r.proposal, `✅ Created ${issueLinkHtml(r.issue)}`);
+          if (r.digest) await refreshKeyboard(store, r.digest.runId, r.digest.digest);
+          return void (await answer(`Created #${r.issue.number}`));
+      }
+    }
 
     const r = await applyProposal(
       store,
