@@ -4,7 +4,7 @@ import { defaultTelegramAuth, telegramChannel } from "eve/channels/telegram";
 import { BK } from "../lib/builds";
 import { type Config, loadConfig } from "../lib/config";
 import { CostLedger } from "../lib/cost";
-import { parseTapData } from "../lib/feedback";
+import { parseTapData, type Tap } from "../lib/feedback";
 import { listRepos } from "../lib/github";
 import { applyIssue, issueLinkHtml, recordIssueTap, showStart, startIssue } from "../lib/issues";
 import { loadProfile, renderProject } from "../lib/profile";
@@ -32,6 +32,19 @@ const command = (text: string) =>
 const isOwner = (id: string | undefined) => {
   const ownerId = process.env.TELEGRAM_OWNER_ID;
   return !!ownerId && id === ownerId;
+};
+
+// A tap teaches the next Runs, not this Digest, so a toast says it was noted.
+const TAP_TOAST: Record<Tap, string> = {
+  up: "👍 Noted: more Items like this one.",
+  more: "Noted: more on this subject.",
+  down: "👎 Noted. Pick a reason if you like.",
+  off_topic: "Noted: off-topic.",
+  too_generic: "Noted: too generic.",
+  wrong: "Noted: wrong.",
+  already_knew: "Noted: you already knew it.",
+  no_reason: "👎 Noted.",
+  issue: "Drafting the issue…",
 };
 
 const capLine = (config: Config) =>
@@ -86,7 +99,13 @@ async function handleCommand(cmd: string, replyTo: string): Promise<void> {
         return;
       }
       const runId = await startRun(store, config, { now: Date.now(), manual: true, replyTo });
-      if (!runId) await sendText("A Run is already in progress.", { replyTo });
+      // A Run takes a minute or two, so say it started rather than stay silent.
+      await sendText(
+        runId
+          ? "On it: reading today's HN and composing your Digest…"
+          : "A Run is already in progress.",
+        { replyTo },
+      );
       return;
     }
     default:
@@ -175,7 +194,7 @@ export default telegramChannel({
         return;
       }
       const r = await recordTap(store, d, tap.tap, now);
-      await answer();
+      await answer(r.changed ? TAP_TOAST[tap.tap] : "Already noted.");
       if (r.changed) await refreshKeyboard(store, d.runId, d.digest);
       if (r.first) await keepSnapshot(store, d.item);
       return;
