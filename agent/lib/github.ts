@@ -1,6 +1,7 @@
 // Profile builder inputs from the GitHub REST API (PRD section 1): the handle's public repos, the
 // selection rule, and per repo its README, languages, last 30 commits and dependency files. Always
 // with GITHUB_READ_TOKEN: unauthenticated, about 10 repos use up the 60 requests an hour.
+import { ancestors } from "./deps";
 import type { Settings } from "./settings";
 import { DAY } from "./time";
 
@@ -23,7 +24,7 @@ export class GitHubError extends Error {
   }
 }
 
-async function gh(token: string, path: string, accept = "application/vnd.github+json") {
+export async function gh(token: string, path: string, accept = "application/vnd.github+json") {
   const res = await fetch(`${API}${path}`, {
     headers: {
       accept,
@@ -103,7 +104,7 @@ export type RepoFacts = {
   readme: string;
   languages: string[];
   commits: string[];
-  /** Dependency files by path: manifests (capped per repo) and the lockfiles next to them. */
+  /** Dependency files by path: manifests (capped per repo) and the lockfiles at or above them. */
   files: Record<string, string>;
   notes: string[];
 };
@@ -138,7 +139,8 @@ export async function repoFacts(handle: string, repo: Repo, token: string): Prom
   if (manifests.length > MAX_MANIFESTS)
     notes.push(`${manifests.length} manifests, read the ${MAX_MANIFESTS} shallowest`);
   const picked = manifests.slice(0, MAX_MANIFESTS);
-  const dirs = new Set(picked.map((m) => dirOf(m.path)));
+  // A workspace package's lockfile sits in the nearest folder above it, often the repo root.
+  const dirs = new Set(picked.flatMap((m) => ancestors(dirOf(m.path))));
   const locks = blobs.filter((e) => LOCKFILE.test(e.path) && dirs.has(dirOf(e.path)));
 
   const files: Record<string, string> = {};
@@ -164,4 +166,22 @@ export async function repoFacts(handle: string, repo: Repo, token: string): Prom
     files,
     notes,
   };
+}
+
+/**
+ * One file of a repo from its default branch, for the check before an alert is sent. Null when the
+ * file or the repo is gone; throws on any other failure, so the caller can keep the alert.
+ */
+export async function fetchRepoFile(
+  handle: string,
+  repo: string,
+  path: string,
+  token: string,
+): Promise<string | null> {
+  const p = path.split("/").map(encodeURIComponent).join("/");
+  const api = `/repos/${encodeURIComponent(handle)}/${encodeURIComponent(repo)}/contents/${p}`;
+  const res = await gh(token, api, "application/vnd.github.raw+json");
+  if (res.status === 404) return null;
+  if (!res.ok) throw new GitHubError(res.status, api);
+  return await res.text();
 }

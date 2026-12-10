@@ -1,7 +1,8 @@
-// The 15-minute Tick (PRD section 5): plain code, never an agent session (ADR 0005). It records
-// crashed Runs and builds, starts today's Run when it is due, and starts the weekly Profile rebuild.
-// Urgent alerts join it in stage 5.
+// The 15-minute Tick (PRD section 5): plain code, never an agent session (ADR 0005). It runs the
+// Urgent alert check first, records crashed Runs and builds, starts today's Run when it is due, and
+// starts the weekly Profile rebuild. A failure in one step never blocks the others.
 import { start } from "eve/workflow/api";
+import { checkAlerts } from "./alerts";
 import {
   BK,
   type BuildAttempt,
@@ -56,9 +57,15 @@ export const hasProfile = async (store: Kv) => (await store.get(PK.inferred)) !=
 export async function runTick(now = Date.now()): Promise<string> {
   const store = kv();
   const config = await loadConfig(store);
+  const out: string[] = [];
+  try {
+    out.push(await checkAlerts(store, config, { now }));
+  } catch (e) {
+    // checkAlerts records its own failures; this is Upstash or Telegram failing under it.
+    out.push(`alerts: failed (${(e as Error).message})`);
+  }
   await recoverCrashed(store, config, now);
   await recoverCrashedBuild(store, config, now);
-  const out: string[] = [];
 
   const due = isRunDue({
     now,
