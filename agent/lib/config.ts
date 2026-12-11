@@ -1,5 +1,5 @@
 // Setup config read from env (PRD → Self-hosting setup), with the Runtime settings laid over it by
-// loadConfig(). The full Setup check (live checks, build-time run) arrives in stage 7.
+// loadConfig(). The full Setup check, live calls included, is setup-check.ts.
 import { loadSettings, type SettingKey, type Settings, settingsFromEnv } from "./settings";
 import type { Kv } from "./store";
 
@@ -156,7 +156,7 @@ export function readConfig(env: Env = process.env): Config {
   const githubHandle = need("GITHUB_HANDLE");
   const githubReadToken = need("GITHUB_READ_TOKEN");
   const defaults = settingsFromEnv(env, problems);
-  const costCapUsd = Number(env.DAILY_COST_CAP_USD ?? "0.30");
+  const costCapUsd = Number(env.DAILY_COST_CAP_USD || "0.30");
   if (!Number.isFinite(costCapUsd) || costCapUsd < 0)
     problems.push("DAILY_COST_CAP_USD must be a number ≥ 0");
   const slots = Object.fromEntries(SLOTS.map((s) => [s, readSlot(env, s, problems)])) as Record<
