@@ -16,7 +16,8 @@
     "format": "biome format --write .",
     "fix": "biome check --write .",
     "typecheck": "git ls-files --cached --others --exclude-standard -- '*.ts' ':!prototypes' | grep -q . || { echo 'no TypeScript yet, skipping'; exit 0; }; tsc",
-    "test": "bun test --pass-with-no-tests"
+    "test": "bun test --pass-with-no-tests",
+    "live:picks": "bun scripts/live-picks.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
@@ -24,6 +25,7 @@
     "typescript": "7.0.2"
   },
   "dependencies": {
+    "@ai-sdk/openai-compatible": "3.0.104",
     "@mozilla/readability": "0.6.0",
     "@upstash/redis": "1.41.1",
     "ae-cvss-calculator": "1.0.13",

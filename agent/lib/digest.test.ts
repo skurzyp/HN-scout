@@ -175,7 +175,7 @@ describe("Setup config", () => {
 
   test("lists every problem at once", () => {
     expect(() => readConfig({ TIME_ZONE: "Mars/Base", DEEP_MATCH_CAP: "0" })).toThrow(
-      /TELEGRAM_BOT_TOKEN is required.*OPENAI_API_KEY is required.*TELEGRAM_OWNER_ID is required.*GITHUB_HANDLE is required.*not an IANA time zone.*DEEP_MATCH_CAP/,
+      /TELEGRAM_BOT_TOKEN is required.*TELEGRAM_OWNER_ID is required.*GITHUB_HANDLE is required.*not an IANA time zone.*OPENAI_API_KEY is required.*DEEP_MATCH_CAP/,
     );
   });
 

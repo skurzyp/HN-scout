@@ -3,16 +3,18 @@ import { generateText, Output } from "ai";
 import type { z } from "zod";
 import type { Config, ProviderKind, Slot, SlotConfig } from "../config";
 import { CostCapReached, type CostLedger, callCost, type Usage } from "../cost";
+import { gatewayProvider } from "./gateway";
 import { openaiProvider } from "./openai";
+import { openaiCompatibleProvider } from "./openai-compatible";
 import type { LlmProvider } from "./provider";
 
-const PROVIDERS: Partial<Record<ProviderKind, LlmProvider>> = { openai: openaiProvider };
+const PROVIDERS: Record<ProviderKind, LlmProvider> = {
+  openai: openaiProvider,
+  gateway: gatewayProvider,
+  "openai-compatible": openaiCompatibleProvider(),
+};
 
-export function providerFor(cfg: SlotConfig): LlmProvider {
-  const p = PROVIDERS[cfg.provider];
-  if (!p) throw new Error(`Provider "${cfg.provider}" is not available in this version`);
-  return p;
-}
+export const providerFor = (cfg: SlotConfig): LlmProvider => PROVIDERS[cfg.provider];
 
 export const modelFor = (cfg: SlotConfig) => providerFor(cfg).languageModel(cfg);
 
