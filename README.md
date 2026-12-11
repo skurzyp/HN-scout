@@ -59,7 +59,7 @@ Every Digest comes with an inline keyboard of one numbered row per Item (`1 👍
 
 ### 4. GitHub Issue Proposals
 
-When `GITHUB_ISSUES_TOKEN` is configured, *Improvement* items get an extra `Issue` button in their keyboard row (or you can ask in chat, e.g. `"make an issue from #3 today"`). HN Scout drafts an **Issue proposal** showing the target repo, title, and body—you can review, revise in chat, or apply it to open the GitHub issue directly.
+When `GITHUB_ISSUES_TOKEN` is configured, *Improvement* items get an extra `Issue` button in their keyboard row (or you can ask in chat, e.g. `"make an issue from #3 today"`). HN Scout drafts an **Issue proposal** showing the target repo, title, and body—you can review, revise in chat, or apply it to open the GitHub issue directly. Proposals can be drafted from Digests up to 90 days old, and each Item gets at most one issue: once it is created, the Item's button links to it.
 
 ![Applied Issue proposal in Telegram](docs/guide/issue-proposal.png)
 
