@@ -1,5 +1,18 @@
 # HN-scout
 
+I rarely have time to go through all of the Hacker News stories and find the topics that interest me.
+Usually I just scan a few of the top-rated posts and decide from the title whether they're worth reading.
+
+For Vercel's eve Builder Challenge, I decided to build a tool that changes that.
+
+Hacker News Scout does the heavy lifting for you. It learns your preferences, scans your GitHub
+projects, and listens to your feedback. Based on that, it recommends articles you'll likely find
+interesting, suggests new project ideas, and opens issues with possible improvements in your existing
+projects. It also alerts you to vulnerabilities in your projects, so you can fix them before anyone
+exploits them.
+
+Try it out yourself!
+
 ## Development
 
 Requires Bun (version in `package.json` `packageManager`) and Node (`.node-version`).
