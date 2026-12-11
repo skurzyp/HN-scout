@@ -22,9 +22,13 @@ import {
 } from "../lib/proposals";
 import { digestItem, keepSnapshot, recordTap, refreshKeyboard } from "../lib/reactions";
 import { settingsText } from "../lib/settings";
+import { assertSetupAtLoad } from "../lib/setup-check";
 import { type Kv, kv } from "../lib/store";
 import { escapeHtml, sendHtml, sendText } from "../lib/telegram";
 import { hasProfile, startBuild, startRun } from "../lib/tick";
+
+// Under `eve dev`, a bad Setup config fails here, at load, instead of on the first message.
+assertSetupAtLoad();
 
 const command = (text: string) =>
   /^\/([a-z_]+)(?:@\w+)?(?:\s|$)/i.exec(text.trim())?.[1]?.toLowerCase() ?? null;

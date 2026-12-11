@@ -11,13 +11,16 @@
   "scripts": {
     "dev": "eve dev",
     "build": "eve build",
+    "check": "bun scripts/check.ts",
+    "vercel-build": "bun run check && eve build",
     "start": "eve start",
     "lint": "biome check --error-on-warnings .",
     "format": "biome format --write .",
     "fix": "biome check --write .",
     "typecheck": "git ls-files --cached --others --exclude-standard -- '*.ts' ':!prototypes' | grep -q . || { echo 'no TypeScript yet, skipping'; exit 0; }; tsc",
     "test": "bun test --pass-with-no-tests",
-    "live:picks": "bun scripts/live-picks.ts"
+    "live:picks": "bun scripts/live-picks.ts",
+    "setup:telegram": "bun scripts/setup-telegram.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",

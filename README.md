@@ -88,7 +88,14 @@ bun run fix        # apply Biome fixes and formatting
 bun run typecheck  # tsc
 bun run test       # bun test
 bun run build      # eve build
+bun run check      # Setup check against your env (the Vercel build runs it before eve build)
 ```
+
+## Deploy your own
+
+[`docs/self-hosting.md`](docs/self-hosting.md) goes from a fork to your first Digest on Vercel Hobby:
+the bot, the GitHub tokens, a model key, Upstash, the deploy (the build runs a Setup check first) and
+`bun run setup:telegram <production-url>` for the webhook and command menu.
 
 ## Run it locally
 
@@ -99,8 +106,8 @@ curl -X POST localhost:2000/eve/v1/dev/schedules/tick   # eve dev never fires sc
 ```
 
 The tick starts today's Run once the digest time has passed. To get a Digest right away, set
-`DIGEST_TIME` to a time already past. Telegram commands need the webhook pointed at a public URL;
-`/run` works once deployed (stage 2).
+`DIGEST_TIME` to a time already past. Telegram commands need the webhook pointed at a public URL
+(`bun run setup:telegram <url>`).
 
 `eve dev` doesn't register standalone `"use workflow"` functions, so the daily Run and the Profile
 build fail to start there ("'start' received an invalid workflow function"). To test them locally,
